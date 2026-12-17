@@ -3,13 +3,20 @@ Feature: Accounts, roles, and organizations
   Leading an organization and being linked to a child are separate relationships
   on the same account. Either one can be added later, in the same organization
   or in another one. The same account can hold both.
-  Coaching and leading are always free.
+  A coach's free organization, its 2 leader seats, its 5 roster children,
+  and any waived coach seats follow the free coach sandbox.
   A coach or leader adds each child to the organization's roster.
   A family invite code is tied to one child on that roster.
   When someone redeems it, they become a parent member of the organization
   and are linked to that child.
   A child can be linked to more than one adult: a second parent, a grandparent,
-  a guardian, or an older sibling or helper.
+  a guardian, or an older sibling or helper. The child can have at most 4.
+  A coach linked to children follows the parent child limit: 1 child free,
+  or unlimited own children once that coach has paid or waived AllCrew Pro.
+  An account has at most 2 active devices. Sign-in records a device_id.
+  The same device_id refreshes that device and does not count as a new one.
+  A third distinct device_id revokes the session refreshed least recently.
+  That device is unauthorized on its next request because the session was revoked.
   The leader, or an adult already linked to the child, can generate another
   family invite code for that child. Each code is distinct.
   A leader can generate a leader invite code so another coach or leader joins
@@ -32,6 +39,27 @@ Feature: Accounts, roles, and organizations
     Given "Avery Coach" has signed up as a coach/leader with email "avery@studio.test" and password "correct-horse"
     When "Avery Coach" attempts to log in with email "avery@studio.test" and password "nope-nope"
     Then the action is refused because "the credentials are not valid"
+
+  Scenario: Two devices stay signed in, and a third revokes the oldest session
+    When "Jordan Parent" signs up as a parent with email "jordan@family.test" and password "battery-staple"
+    And "Jordan Parent" logs in from device id "phone-1" with email "jordan@family.test" and password "battery-staple"
+    And "Jordan Parent" logs in from device id "phone-2" with email "jordan@family.test" and password "battery-staple"
+    Then "Jordan Parent" has 2 active devices
+    And device id "phone-1" is an active device for "Jordan Parent"
+    And device id "phone-2" is an active device for "Jordan Parent"
+    When "Jordan Parent" logs in from device id "phone-1" with email "jordan@family.test" and password "battery-staple"
+    Then "Jordan Parent" has 2 active devices
+    And device id "phone-1" is an active device for "Jordan Parent"
+    And device id "phone-2" is an active device for "Jordan Parent"
+    When "Jordan Parent" logs in from device id "tablet-3" with email "jordan@family.test" and password "battery-staple"
+    Then "Jordan Parent" has 2 active devices
+    And device id "phone-1" is an active device for "Jordan Parent"
+    And device id "tablet-3" is an active device for "Jordan Parent"
+    And device id "phone-2" is not an active device for "Jordan Parent"
+    When "Jordan Parent" calls the API from device id "phone-2"
+    Then the action is refused because "the session was revoked"
+    When "Jordan Parent" calls the API from device id "tablet-3"
+    Then the call from device id "tablet-3" is allowed for "Jordan Parent"
 
   Scenario: A parent redeems a child's invite and is linked to that child
     Given "Avery Coach" leads the "Sports Team" organization "Riverside Soccer"
@@ -87,6 +115,27 @@ Feature: Accounts, roles, and organizations
       | Jordan Parent | Pat Guardian      |
       | Avery Coach   | Alex Helper       |
       | Jordan Parent | Robin Grandparent |
+
+  Scenario: A fifth linked adult is refused
+    Given "Avery Coach" leads the "Sports Team" organization "Riverside Soccer"
+    And "Avery Coach" adds the child "Sam" born on "2016-04-02" to the roster of "Riverside Soccer"
+    And "Jordan Parent" redeemed a family invite code for "Sam" in "Riverside Soccer"
+    When "Avery Coach" generates a family invite code for "Sam" in "Riverside Soccer"
+    And "Morgan Parent" redeems that family invite code
+    And "Avery Coach" generates a family invite code for "Sam" in "Riverside Soccer"
+    And "Pat Guardian" redeems that family invite code
+    And "Avery Coach" generates a family invite code for "Sam" in "Riverside Soccer"
+    And "Alex Helper" redeems that family invite code
+    Then "Sam" has 4 linked adults in "Riverside Soccer"
+    And "Jordan Parent" is linked to "Sam" in "Riverside Soccer"
+    And "Morgan Parent" is linked to "Sam" in "Riverside Soccer"
+    And "Pat Guardian" is linked to "Sam" in "Riverside Soccer"
+    And "Alex Helper" is linked to "Sam" in "Riverside Soccer"
+    When "Avery Coach" generates a family invite code for "Sam" in "Riverside Soccer"
+    And "Robin Grandparent" attempts to redeem that family invite code
+    Then the action is refused because "a child can have 4 linked adults"
+    And "Robin Grandparent" is not linked to "Sam" in "Riverside Soccer"
+    And "Sam" has 4 linked adults in "Riverside Soccer"
 
   Scenario: A leader invite adds another coach with full leader access
     Given "Avery Coach" leads the "Dance/Cheer Studio" organization "Northstar Dance"
