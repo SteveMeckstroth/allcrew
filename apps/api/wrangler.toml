@@ -1,9 +1,15 @@
 # Local and deployed Worker for the AllCrew API.
-# Replace database_id after `npx wrangler d1 create allcrew` before the first real deploy.
+# Production D1 is the free-tier database allcrew-db.
+# Optional webhook secret (never commit the value):
+#   npx wrangler secret put REVENUECAT_WEBHOOK_AUTH
 name = "allcrew-api"
 main = "src/index.ts"
 compatibility_date = "2026-12-17"
 compatibility_flags = ["nodejs_compat"]
+
+routes = [
+  { pattern = "api.allcrewapp.com", custom_domain = true }
+]
 
 [observability]
 enabled = true
@@ -18,6 +24,6 @@ head_sampling_rate = 1
 
 [[d1_databases]]
 binding = "DB"
-database_name = "allcrew"
-database_id = "a11c0e00-4f3d-4a1e-9c2b-8d6e5f4a3b21"
+database_name = "allcrew-db"
+database_id = "e9d0c7c1-74e7-4d31-b82e-c6ba9a283b3b"
 migrations_dir = "migrations"

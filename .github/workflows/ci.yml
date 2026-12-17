@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+jobs:
+  check:
+    name: Typecheck and tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Typecheck API
+        run: npm run typecheck --workspace @allcrew/api
+
+      - name: API behavior specs
+        run: npm run test:bdd
+
+      - name: API HTTP routes
+        run: npm run test:http --workspace @allcrew/api
+
+      - name: Typecheck mobile
+        run: |
+          set -euo pipefail
+          has_script=0
+          if node -e "const p=require('./apps/mobile/package.json'); if (!p.scripts || !p.scripts.typecheck) process.exit(1)"; then
+            has_script=1
+          fi
+          has_lock=0
+          for lock in apps/mobile/package-lock.json apps/mobile/npm-shrinkwrap.json apps/mobile/pnpm-lock.yaml apps/mobile/yarn.lock apps/mobile/bun.lock package-lock.json; do
+            if [ -f "$lock" ]; then
+              has_lock=1
+            fi
+          done
+          if [ "$has_script" -eq 1 ] && [ "$has_lock" -eq 1 ]; then
+            npm run typecheck --workspace @allcrew/mobile
+          else
+            echo "Skipping mobile typecheck (typecheck script: ${has_script}, lockfile: ${has_lock})"
+          fi

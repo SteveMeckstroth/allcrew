@@ -8,6 +8,7 @@
   ],
   "scripts": {
     "test:bdd": "NODE_OPTIONS='--import tsx' cucumber-js --config cucumber.mjs",
+    "test:http": "npm run test:http -w @allcrew/api",
     "typecheck": "npm run typecheck -w @allcrew/api && npm run typecheck -w @allcrew/mobile",
     "dev:api": "npm run dev -w @allcrew/api",
     "migrate:local": "npm run migrate:local -w @allcrew/api",

@@ -60,6 +60,12 @@ Run the BDD suite (this does not need a Cloudflare account):
 npm run test:bdd
 ```
 
+Run the Worker HTTP tests against an in-memory D1 binding:
+
+```bash
+npm run test:http
+```
+
 Typecheck the API and the Expo app:
 
 ```bash
@@ -72,17 +78,17 @@ Regenerate Worker binding types after editing `apps/api/wrangler.toml`:
 npm run types -w @allcrew/api
 ```
 
-API (local Worker + local D1):
+API (local Worker + local D1). Production D1 is the free-tier database `allcrew-db` (`e9d0c7c1-74e7-4d31-b82e-c6ba9a283b3b`), bound in `apps/api/wrangler.toml` and served at `api.allcrewapp.com`.
 
 ```bash
 npm run migrate:local
 npm run dev:api
 ```
 
-Before the first real deploy, create the database and put its id in `apps/api/wrangler.toml`:
+Set the RevenueCat webhook secret when purchases should be authorized. The value stays out of the repo:
 
 ```bash
-npx wrangler d1 create allcrew
+npx wrangler secret put REVENUECAT_WEBHOOK_AUTH
 ```
 
 Mobile (iOS and Android, bundle id `com.allcrewapp.mobile`):
@@ -99,11 +105,11 @@ Set `EXPO_PUBLIC_REVENUECAT_API_KEY` to the public SDK key when you are ready to
 
 ## API sketch
 
-`GET /health` and `GET /v1/offering` are public. Other routes send `Authorization: Bearer <token>` from `POST /v1/login`.
+`GET /health` checks D1 with `SELECT 1` and returns `{ ok: true, service: "allcrew-api", db: "connected" }`. `GET /v1/offering` is public. `POST /v1/webhooks/revenuecat` applies the `"pro"` entitlement. If `REVENUECAT_WEBHOOK_AUTH` is set, the request must send that value as `Authorization` or `Authorization: Bearer <secret>`. Other routes send `Authorization: Bearer <token>` from `POST /v1/login`. Responses include CORS headers for mobile and web clients.
 
 Organization types: `dance_cheer_studio`, `sports_team`, `scout_troop`, `club`.
 
-Account roles: `coach` (coach/leader) and `parent`. Passwords are salted SHA-256 for this starter. Move to a password KDF before production, and verify RevenueCat webhook signatures before granting `"pro"`.
+Account roles: `coach` (coach/leader) and `parent`. Passwords are salted SHA-256 for this starter. Move to a password KDF before production. When `REVENUECAT_WEBHOOK_AUTH` is configured, the webhook grants `"pro"` only if that secret matches.
 
 ## Accessibility
 
