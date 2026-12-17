@@ -1,11 +1,18 @@
 Feature: Free tier and AllCrew Pro
   Coaches and leaders use every AllCrew tool at no charge.
-  A parent on the Free tier may belong to 1 organization, link 1 child,
+  That stays true when the same account is also linked to a child.
+  A parent or guardian on the Free tier may be linked to 1 organization and 1 child,
   view that organization's group schedule, and complete that child's checklists.
+  Those limits count the organizations and children on parent and guardian links.
+  Organizations the account leads stay free.
+  Redeeming a family invite code is how another organization or child is linked.
+  An invite into a new organization is refused because the Free tier allows 1 organization.
+  An invite for another child in an organization they already belong to is refused
+  because the Free tier allows 1 child.
   AllCrew Pro is the RevenueCat entitlement "pro", offered at $6.99 per month
   or $59.99 per year, with a 7-day free trial.
-  Pro parents may join more organizations, link more children, book private
-  sessions, and open the multi-child family timeline.
+  Pro parents and guardians may be linked to more organizations and more children,
+  book private sessions, and open the multi-child family timeline.
   When a trial or paid period ends, new Pro actions are refused.
   Memberships and children already on the account stay in place.
 
@@ -22,6 +29,29 @@ Feature: Free tier and AllCrew Pro
     Then both actions succeed
     And "Avery Coach" does not need the "pro" entitlement
 
+  Scenario: Coaching stays free when the same account is also a Free parent
+    Given "Avery Coach" leads the "Dance/Cheer Studio" organization "Northstar Dance"
+    And "Blake Coach" leads the "Sports Team" organization "Riverside Soccer"
+    And "Casey Coach" leads the "Club" organization "Robotics Club"
+    And "Blake Coach" adds the child "Sam" born on "2016-04-02" to the roster of "Riverside Soccer"
+    And "Blake Coach" adds the child "Riley" born on "2018-01-15" to the roster of "Riverside Soccer"
+    And "Casey Coach" adds the child "Quinn" born on "2017-03-09" to the roster of "Robotics Club"
+    And "Avery Coach" is a Free parent linked to "Sam" in "Riverside Soccer"
+    And "Blake Coach" generates a family invite code for "Riley" in "Riverside Soccer"
+    And "Casey Coach" generates a family invite code for "Quinn" in "Robotics Club"
+    When "Avery Coach" schedules a "Performance" named "Spring Recital" for "Northstar Dance" on "2026-05-16" from "18:00" to "20:30" at "Main Hall"
+    And "Avery Coach" posts an open private session for "Northstar Dance" on "2026-05-04" from "15:00" to "15:45" in "Studio A"
+    Then both actions succeed
+    And "Avery Coach" does not need the "pro" entitlement
+    And "Avery Coach" is a leader of "Northstar Dance"
+    And "Avery Coach" is linked to "Sam" in "Riverside Soccer"
+    When "Avery Coach" attempts to redeem the family invite code for "Riley" in "Riverside Soccer"
+    Then the action is refused because "the Free tier allows 1 child"
+    And "Avery Coach" is not linked to "Riley" in "Riverside Soccer"
+    When "Avery Coach" attempts to redeem the family invite code for "Quinn" in "Robotics Club"
+    Then the action is refused because "the Free tier allows 1 organization"
+    And "Avery Coach" is not linked to "Quinn" in "Robotics Club"
+
   Scenario: A free parent can view the group schedule
     Given "Avery Coach" leads the "Sports Team" organization "Riverside Soccer"
     And "Jordan Parent" is a Free parent in "Riverside Soccer" with child "Sam"
@@ -33,12 +63,18 @@ Feature: Free tier and AllCrew Pro
   Scenario: A free parent cannot exceed the free-tier limits
     Given "Avery Coach" leads the "Sports Team" organization "Riverside Soccer"
     And "Blake Coach" leads the "Club" organization "Robotics Club"
+    And "Avery Coach" adds the child "Riley" born on "2018-01-15" to the roster of "Riverside Soccer"
+    And "Avery Coach" generates a family invite code for "Riley" in "Riverside Soccer"
+    And "Blake Coach" adds the child "Quinn" born on "2017-03-09" to the roster of "Robotics Club"
+    And "Blake Coach" generates a family invite code for "Quinn" in "Robotics Club"
     And "Jordan Parent" is a Free parent in "Riverside Soccer" with child "Sam"
     And "Avery Coach" has an open private session for "Riverside Soccer" on "2026-05-04" from "15:00" to "15:45" in "Field House"
-    When "Jordan Parent" attempts to join "Robotics Club" with its invite code
+    When "Jordan Parent" attempts to redeem the family invite code for "Quinn" in "Robotics Club"
     Then the action is refused because "the Free tier allows 1 organization"
-    When "Jordan Parent" attempts to link the child "Riley" born on "2018-01-15" to "Riverside Soccer"
+    And "Jordan Parent" is not linked to "Quinn" in "Robotics Club"
+    When "Jordan Parent" attempts to redeem the family invite code for "Riley" in "Riverside Soccer"
     Then the action is refused because "the Free tier allows 1 child"
+    And "Jordan Parent" is not linked to "Riley" in "Riverside Soccer"
     When "Jordan Parent" attempts to book the "15:00" to "15:45" session in "Field House" for "Sam" with driver "Jordan Parent"
     Then the action is refused because "private sessions require AllCrew Pro"
     When "Jordan Parent" attempts to open the family timeline
@@ -47,33 +83,46 @@ Feature: Free tier and AllCrew Pro
   Scenario: AllCrew Pro removes the parent limits
     Given "Avery Coach" leads the "Sports Team" organization "Riverside Soccer"
     And "Blake Coach" leads the "Club" organization "Robotics Club"
+    And "Blake Coach" adds the child "Quinn" born on "2017-03-09" to the roster of "Robotics Club"
+    And "Blake Coach" generates a family invite code for "Quinn" in "Robotics Club"
     And "Avery Coach" has an open private session for "Riverside Soccer" on "2026-05-04" from "15:00" to "15:45" in "Field House"
     And "Avery Coach" schedules a "Tournament" named "City Cup" for "Riverside Soccer" on "2026-06-02" from "09:00" to "12:00" at "Field 1"
     And "Jordan Parent" has AllCrew Pro
     And "Jordan Parent" is a parent member of "Riverside Soccer" with children "Sam" and "Riley"
-    When "Jordan Parent" joins "Robotics Club" with its invite code
+    When "Jordan Parent" redeems the family invite code for "Quinn" in "Robotics Club"
     And "Jordan Parent" books the "15:00" to "15:45" session in "Field House" for "Sam" with driver "Jordan Parent"
     And "Jordan Parent" opens the family timeline
     Then "Jordan Parent" is a parent member of "Robotics Club"
-    And "Riley" is a child of "Jordan Parent" in "Riverside Soccer"
+    And "Jordan Parent" is linked to "Quinn" in "Robotics Club"
+    And "Jordan Parent" is linked to "Sam" in "Riverside Soccer"
+    And "Jordan Parent" is linked to "Riley" in "Riverside Soccer"
     And the session is booked for "Sam"
     And the family timeline includes "Sam" and "Riley"
 
   Scenario: A 7-day trial grants Pro and then returns the parent to Free
     Given "Avery Coach" leads the "Sports Team" organization "Riverside Soccer"
     And "Blake Coach" leads the "Club" organization "Robotics Club"
+    And "Blake Coach" adds the child "Quinn" born on "2017-03-09" to the roster of "Robotics Club"
+    And "Blake Coach" generates a family invite code for "Quinn" in "Robotics Club"
+    And "Avery Coach" adds the child "Riley" born on "2018-01-15" to the roster of "Riverside Soccer"
+    And "Avery Coach" generates a family invite code for "Riley" in "Riverside Soccer"
     And "Jordan Parent" is a Free parent in "Riverside Soccer" with child "Sam"
     And the current date is "2026-05-01"
     When "Jordan Parent" starts the 7-day AllCrew Pro trial
     Then "Jordan Parent" has the "pro" entitlement
     When the current date is "2026-05-07"
     Then "Jordan Parent" has the "pro" entitlement
-    When "Jordan Parent" joins "Robotics Club" with its invite code
+    When "Jordan Parent" redeems the family invite code for "Quinn" in "Robotics Club"
     Then "Jordan Parent" is a parent member of "Robotics Club"
+    And "Jordan Parent" is linked to "Quinn" in "Robotics Club"
     When the current date is "2026-05-08"
     Then "Jordan Parent" does not have the "pro" entitlement
-    When "Jordan Parent" attempts to link the child "Riley" born on "2018-01-15" to "Riverside Soccer"
+    And "Jordan Parent" is a parent member of "Robotics Club"
+    And "Jordan Parent" is linked to "Sam" in "Riverside Soccer"
+    And "Jordan Parent" is linked to "Quinn" in "Robotics Club"
+    When "Jordan Parent" attempts to redeem the family invite code for "Riley" in "Riverside Soccer"
     Then the action is refused because "the Free tier allows 1 child"
+    And "Jordan Parent" is not linked to "Riley" in "Riverside Soccer"
 
   Scenario: A paid Pro period expires back to the Free tier
     Given "Jordan Parent" has AllCrew Pro until "2026-06-01"

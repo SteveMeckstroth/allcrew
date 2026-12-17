@@ -1,6 +1,7 @@
 Feature: Family timeline
   A parent with AllCrew Pro sees every child's practices, major events,
   and private sessions on one chronological timeline.
+  More than one coach or leader can belong to the organization.
   A major event appears once for each linked child.
   Two commitments for the same child that overlap are flagged as a conflict.
   Two children busy at the same time are not a child conflict.
