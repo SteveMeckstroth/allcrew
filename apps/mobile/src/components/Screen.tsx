@@ -1,13 +1,34 @@
 import { ReactNode } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { tokens } from '@/src/theme/tokens';
 
 type SymbolName = SymbolViewProps['name'];
 
-export function Screen({ lead, children }: { lead: string; children?: ReactNode }) {
+export function Screen({
+  lead,
+  children,
+  refreshing = false,
+  onRefresh,
+}: {
+  lead: string;
+  children?: ReactNode;
+  refreshing?: boolean;
+  onRefresh?: () => void;
+}) {
   return (
-    <ScrollView contentContainerStyle={styles.content} contentInsetAdjustmentBehavior="automatic">
+    <ScrollView
+      style={styles.scroll}
+      contentContainerStyle={styles.content}
+      contentInsetAdjustmentBehavior="automatic"
+      keyboardShouldPersistTaps="handled"
+      automaticallyAdjustKeyboardInsets
+      refreshControl={
+        onRefresh ? (
+          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={tokens.color.text} colors={[tokens.color.text]} />
+        ) : undefined
+      }
+    >
       <Text style={styles.lead}>{lead}</Text>
       {children}
     </ScrollView>
@@ -35,10 +56,15 @@ export function InfoCard({ symbol, title, body }: { symbol: SymbolName; title: s
 }
 
 const styles = StyleSheet.create({
+  scroll: {
+    flex: 1,
+    backgroundColor: tokens.color.background,
+  },
   content: {
     padding: tokens.space.md,
     gap: tokens.space.md,
     backgroundColor: tokens.color.background,
+    paddingBottom: tokens.space.lg,
   },
   lead: {
     color: tokens.color.text,

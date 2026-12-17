@@ -91,17 +91,15 @@ Set the RevenueCat webhook secret when purchases should be authorized. The value
 npx wrangler secret put REVENUECAT_WEBHOOK_AUTH
 ```
 
-Mobile (iOS and Android, bundle id `com.allcrewapp.mobile`):
+Mobile (iOS and Android, bundle id `com.allcrewapp.mobile`). The app calls `https://api.allcrewapp.com` unless `EXPO_PUBLIC_API_URL` is set. Leave `EXPO_PUBLIC_REVENUECAT_API_KEY` unset to run in Expo Go; the paywall still starts the 7-day trial with `POST /v1/entitlements/trial`.
 
 ```bash
-npm run start:mobile
-npm run ios --workspace @allcrew/mobile
-npm run android --workspace @allcrew/mobile
+npm install
+cd apps/mobile
+npx expo start
 ```
 
-`ios` needs macOS. Android needs a device or emulator. Expo Go can load the shell; RevenueCat purchases need a development build because `react-native-purchases` is native code.
-
-Set `EXPO_PUBLIC_REVENUECAT_API_KEY` to the public SDK key when you are ready to talk to RevenueCat. Without it, the paywall explains that purchases are not configured and still shows the `"pro"` prices.
+Press `i` for the iOS Simulator (macOS), `a` for Android, or scan the QR code with Expo Go. `npm run start:mobile` from the repository root starts the same server. See `apps/mobile/README.md`.
 
 ## API sketch
 

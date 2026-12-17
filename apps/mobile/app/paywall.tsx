@@ -1,178 +1,176 @@
-import { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { SymbolView } from 'expo-symbols';
+import { useEffect, useState } from 'react';
+import { Redirect } from 'expo-router';
+import { StyleSheet, Text, View } from 'react-native';
+import { allcrew } from '@/src/api/allcrew';
+import { explain } from '@/src/api/errors';
+import type { Offering } from '@/src/api/types';
 import { Screen } from '@/src/components/Screen';
+import { Banner, Button, ChoiceGroup, Meta } from '@/src/components/ui';
+import { useAuth } from '@/src/context/AuthContext';
+import { useCrew } from '@/src/context/CrewContext';
 import {
-  formatUsd,
-  PRO_ENTITLEMENT_ID,
   PRO_OFFERING,
+  formatUsd,
+  isPurchasesConfigured,
   purchaseProPlan,
+  purchasesNativeMissing,
   type ProPlan,
   type PurchaseResult,
 } from '@/src/purchases/entitlements';
+import { symbols } from '@/src/theme/symbols';
 import { tokens } from '@/src/theme/tokens';
 
-const plans: { id: ProPlan; label: string; detail: string }[] = [
-  {
-    id: 'monthly',
-    label: `Monthly ${formatUsd(PRO_OFFERING.monthlyPriceUsd)}`,
-    detail: 'Billed every month after the trial',
-  },
-  {
-    id: 'annual',
-    label: `Yearly ${formatUsd(PRO_OFFERING.annualPriceUsd)}`,
-    detail: 'Billed once a year after the trial',
-  },
+const FREE_ROWS = [
+  '1 organization',
+  '1 child',
+  'That group schedule',
+  'Checklists for that child',
+];
+
+const PRO_ROWS = [
+  'More than 1 organization',
+  'More than 1 child',
+  '1-on-1 private sessions',
+  'The family timeline across children',
 ];
 
 export default function PaywallScreen() {
-  const [selected, setSelected] = useState<ProPlan | null>(null);
-  const [result, setResult] = useState<PurchaseResult | null>(null);
+  const { user } = useAuth();
+  const { pro, startTrial } = useCrew();
+  const [offering, setOffering] = useState<Offering>(PRO_OFFERING);
+  const [selected, setSelected] = useState<ProPlan>('annual');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [purchase, setPurchase] = useState<PurchaseResult | null>(null);
 
-  async function choose(plan: ProPlan) {
-    setSelected(plan);
-    setResult(await purchaseProPlan(plan));
+  useEffect(() => {
+    void allcrew
+      .offering()
+      .then(setOffering)
+      .catch(() => setOffering(PRO_OFFERING));
+  }, []);
+
+  if (!user) return <Redirect href="/sign-in" />;
+
+  const monthly = formatUsd(offering.monthlyPriceUsd);
+  const annual = formatUsd(offering.annualPriceUsd);
+  const plans: { id: ProPlan; label: string; detail: string }[] = [
+    { id: 'monthly', label: `Monthly ${monthly}`, detail: 'Billed every month after the trial' },
+    { id: 'annual', label: `Yearly ${annual}`, detail: 'Billed once a year after the trial' },
+  ];
+
+  async function start() {
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    setPurchase(null);
+    try {
+      const result = await startTrial();
+      const purchaseResult = await purchaseProPlan(selected);
+      setPurchase(purchaseResult);
+      setMessage(
+        result.active
+          ? `Your ${offering.trialDays}-day AllCrew Pro trial is active.`
+          : 'The trial request finished, and Pro is not active yet.',
+      );
+    } catch (caught) {
+      setError(explain(caught));
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
     <Screen
-      lead={`AllCrew Pro is the "${PRO_ENTITLEMENT_ID}" entitlement. Parents get a ${PRO_OFFERING.trialDays}-day free trial, then ${formatUsd(PRO_OFFERING.monthlyPriceUsd)} a month or ${formatUsd(PRO_OFFERING.annualPriceUsd)} a year.`}
+      lead={`AllCrew Pro is the "${offering.entitlementId}" entitlement. Parents get a ${offering.trialDays}-day free trial, then ${monthly} a month or ${annual} a year.`}
     >
-      <View style={styles.notice}>
-        <SymbolView name={{ ios: 'person.fill', android: 'person', web: 'person' }} tintColor={tokens.color.text} size={24} />
-        <Text style={styles.body}>Coaches and leaders are not billed. AllCrew stays free for them.</Text>
-      </View>
+      <Banner symbol={symbols.person} title="Coaches stay free" body="Coaches and leaders are not billed. AllCrew stays free for them." />
 
-      <Text style={styles.section} accessibilityRole="header">
-        Plans
+      <Text accessibilityRole="header" style={styles.header}>
+        Free
       </Text>
-      {plans.map((plan) => {
-        const isSelected = selected === plan.id;
-        return (
-          <Pressable
-            key={plan.id}
-            accessibilityRole="button"
-            accessibilityState={{ selected: isSelected }}
-            accessibilityLabel={isSelected ? `${plan.label}, selected` : plan.label}
-            onPress={() => void choose(plan.id)}
-            style={[styles.plan, isSelected ? styles.planSelected : null]}
-          >
-            <View style={styles.planTitle}>
-              <SymbolView
-                name={{
-                  ios: isSelected ? 'checkmark.circle.fill' : 'circle',
-                  android: isSelected ? 'check_circle' : 'radio_button_unchecked',
-                  web: isSelected ? 'check_circle' : 'radio_button_unchecked',
-                }}
-                tintColor={tokens.color.text}
-                size={26}
-              />
-              <Text style={styles.planLabel}>{plan.label}</Text>
-            </View>
-            <Text style={styles.body}>{plan.detail}</Text>
-            {isSelected ? <Text style={styles.selectedLabel}>Selected</Text> : null}
-          </Pressable>
-        );
-      })}
+      {FREE_ROWS.map((row) => (
+        <View key={row} style={styles.row}>
+          <Meta symbol={symbols.circle} label={row} />
+        </View>
+      ))}
 
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`Start ${PRO_OFFERING.trialDays}-day free trial`}
-        onPress={() => void choose(selected ?? 'annual')}
-        style={styles.primary}
-      >
-        <SymbolView name={{ ios: 'tag.fill', android: 'sell', web: 'sell' }} tintColor={tokens.color.accentText} size={22} />
-        <Text style={styles.primaryText}>Start {PRO_OFFERING.trialDays}-day free trial</Text>
-      </Pressable>
+      <Text accessibilityRole="header" style={styles.header}>
+        AllCrew Pro
+      </Text>
+      {PRO_ROWS.map((row) => (
+        <View key={row} style={styles.row}>
+          <Meta symbol={symbols.check} label={row} />
+        </View>
+      ))}
+      <Text style={styles.body}>
+        {monthly} per month or {annual} per year, with a {offering.trialDays}-day free trial.
+      </Text>
 
-      {result?.status === 'not_configured' ? (
-        <View style={styles.notice}>
-          <SymbolView name={{ ios: 'info.circle', android: 'info', web: 'info' }} tintColor={tokens.color.text} size={24} />
-          <Text style={styles.body}>
-            Purchases are not configured yet. Add the RevenueCat public SDK key to continue. The entitlement to unlock is{' '}
-            {PRO_ENTITLEMENT_ID}.
-          </Text>
-        </View>
-      ) : null}
-      {result?.status === 'active' ? (
-        <View style={styles.notice}>
-          <SymbolView name={{ ios: 'checkmark.circle.fill', android: 'check_circle', web: 'check_circle' }} tintColor={tokens.color.text} size={24} />
-          <Text style={styles.body}>AllCrew Pro is active on this account.</Text>
-        </View>
-      ) : null}
-      {result?.status === 'inactive' ? (
-        <View style={styles.notice}>
-          <SymbolView name={{ ios: 'info.circle', android: 'info', web: 'info' }} tintColor={tokens.color.text} size={24} />
-          <Text style={styles.body}>RevenueCat is configured, and the pro entitlement is not active yet.</Text>
-        </View>
-      ) : null}
+      {user.role === 'coach' ? (
+        <Banner symbol={symbols.check} title="Full access" body="This coach/leader account already has every AllCrew tool. A trial is only for parents." />
+      ) : (
+        <>
+          {pro ? <Banner symbol={symbols.check} title="AllCrew Pro is active" body="This parent account already has the pro entitlement." /> : null}
+          <ChoiceGroup label="Plan" value={selected} onChange={setSelected} options={plans.map((plan) => ({ value: plan.id, label: plan.label }))} />
+          {plans
+            .filter((plan) => plan.id === selected)
+            .map((plan) => (
+              <Text key={plan.id} style={styles.body}>
+                Selected. {plan.detail}
+              </Text>
+            ))}
+          <Button
+            label={`Start ${offering.trialDays}-day free trial`}
+            symbol={symbols.tag}
+            busy={busy}
+            onPress={() => void start()}
+            accessibilityLabel={`Start ${offering.trialDays}-day free trial`}
+          />
+          <Banner symbol={symbols.info} title="RevenueCat" body={revenueCatNote()} />
+          {message ? <Banner symbol={symbols.check} title="Trial" body={message} /> : null}
+          {error ? <Banner symbol={symbols.warning} title="Could not start the trial" body={error} /> : null}
+          {purchase?.status === 'active' ? (
+            <Banner symbol={symbols.check} title="RevenueCat" body="The pro entitlement is active in RevenueCat too." />
+          ) : null}
+          {purchase?.status === 'inactive' ? (
+            <Banner symbol={symbols.info} title="RevenueCat" body="RevenueCat is configured, and the pro entitlement is not active in the store yet. The AllCrew trial is separate and is saved on your account." />
+          ) : null}
+        </>
+      )}
     </Screen>
   );
 }
 
+function revenueCatNote(): string {
+  if (!process.env.EXPO_PUBLIC_REVENUECAT_API_KEY) {
+    return 'No EXPO_PUBLIC_REVENUECAT_API_KEY is set. The trial button saves AllCrew Pro on your account through the API, so Expo Go runs without a paid key.';
+  }
+  if (purchasesNativeMissing() || !isPurchasesConfigured()) {
+    return 'A RevenueCat key is set, and the purchases module is not available in Expo Go. The trial is still saved on your AllCrew account.';
+  }
+  return 'RevenueCat is configured. Starting the trial also checks the pro entitlement in the store.';
+}
+
 const styles = StyleSheet.create({
-  section: {
+  header: {
     color: tokens.color.text,
     fontSize: tokens.font.section,
     fontWeight: '800',
+  },
+  row: {
+    borderWidth: 2,
+    borderColor: tokens.color.border,
+    borderRadius: tokens.radius,
+    padding: tokens.space.md,
+    backgroundColor: tokens.color.surface,
+    minHeight: tokens.touch,
+    justifyContent: 'center',
   },
   body: {
     color: tokens.color.text,
     fontSize: tokens.font.body,
     lineHeight: tokens.font.line,
-    flexShrink: 1,
-  },
-  notice: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: tokens.space.sm,
-    borderColor: tokens.color.border,
-    borderWidth: 2,
-    borderRadius: tokens.radius,
-    padding: tokens.space.md,
-    backgroundColor: tokens.color.surface,
-  },
-  plan: {
-    borderColor: tokens.color.border,
-    borderWidth: 2,
-    borderRadius: tokens.radius,
-    padding: tokens.space.md,
-    gap: tokens.space.xs,
-    backgroundColor: tokens.color.background,
-    minHeight: tokens.touch,
-  },
-  planSelected: {
-    backgroundColor: tokens.color.surface,
-  },
-  planTitle: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: tokens.space.sm,
-  },
-  planLabel: {
-    color: tokens.color.text,
-    fontSize: tokens.font.button,
-    fontWeight: '800',
-    flexShrink: 1,
-  },
-  selectedLabel: {
-    color: tokens.color.text,
-    fontSize: tokens.font.body,
-    fontWeight: '800',
-  },
-  primary: {
-    minHeight: tokens.touch,
-    backgroundColor: tokens.color.accent,
-    borderRadius: tokens.radius,
-    paddingHorizontal: tokens.space.md,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: tokens.space.sm,
-  },
-  primaryText: {
-    color: tokens.color.accentText,
-    fontSize: tokens.font.button,
-    fontWeight: '800',
   },
 });
