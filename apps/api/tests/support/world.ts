@@ -3,7 +3,7 @@ import { createSequence, createSequentialInviteCodes } from '../../src/domain/de
 import { DomainError } from '../../src/domain/errors.ts';
 import { MemoryStore } from '../../src/domain/memory-store.ts';
 import { AllCrewService } from '../../src/domain/service.ts';
-import type { GroupSchedule, OrganizationType, Role, TimelineEntry } from '../../src/domain/types.ts';
+import type { ChecklistCategory, GroupSchedule, OrganizationType, Role, TimelineEntry } from '../../src/domain/types.ts';
 
 export interface Actor {
   name: string;
@@ -63,6 +63,11 @@ export class AllCrewWorld extends World {
   bookedSlotIds: string[] = [];
   schedule: GroupSchedule | null = null;
   timeline: TimelineEntry[] | null = null;
+  companions = new Map<string, string>();
+  companionTimeline: TimelineEntry[] | null = null;
+  companionConflicts: TimelineEntry[] | null = null;
+  companionChecklist: { category: ChecklistCategory; items: { label: string; packed: boolean }[] } | null = null;
+  openSlots: { date: string; start: string; end: string; roomName: string; coachName: string }[] | null = null;
   lastError: DomainError | null = null;
   completedActions = 0;
 
@@ -90,6 +95,11 @@ export class AllCrewWorld extends World {
     this.bookedSlotIds = [];
     this.schedule = null;
     this.timeline = null;
+    this.companions = new Map();
+    this.companionTimeline = null;
+    this.companionConflicts = null;
+    this.companionChecklist = null;
+    this.openSlots = null;
     this.lastError = null;
     this.completedActions = 0;
   }
@@ -182,5 +192,30 @@ export class AllCrewWorld extends World {
   requireTimeline(): TimelineEntry[] {
     if (!this.timeline) throw new Error('The family timeline has not been opened');
     return this.timeline;
+  }
+
+  companionKey(name: string, clientName: string): string {
+    return `${name}/${clientName}`;
+  }
+
+  companionToken(name: string, clientName: string): string {
+    const token = this.companions.get(this.companionKey(name, clientName));
+    if (!token) throw new Error(`No ${clientName} companion for ${name}`);
+    return token;
+  }
+
+  requireCompanionTimeline(): TimelineEntry[] {
+    if (!this.companionTimeline) throw new Error('The companion timeline has not been opened');
+    return this.companionTimeline;
+  }
+
+  requireCompanionConflicts(): TimelineEntry[] {
+    if (!this.companionConflicts) throw new Error('The companion has not checked conflicts');
+    return this.companionConflicts;
+  }
+
+  requireOpenSlots(): { date: string; start: string; end: string; roomName: string; coachName: string }[] {
+    if (!this.openSlots) throw new Error('Open private sessions have not been listed');
+    return this.openSlots;
   }
 }

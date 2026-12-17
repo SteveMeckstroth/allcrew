@@ -9,4 +9,11 @@ export const REFUSALS: Record<string, string> = {
   'the room is already booked': 'ROOM_CONFLICT',
   'the child is already booked': 'CHILD_CONFLICT',
   'the slot is no longer open': 'SLOT_NOT_OPEN',
+  'AI companion sign-in is required': 'MCP_AUTH_REQUIRED',
+  'the AI companion token is revoked': 'MCP_TOKEN_REVOKED',
+  'that belongs to another family': 'OTHER_FAMILY',
+  'the AI companion requires AllCrew Pro': 'MCP_PRO_REQUIRED',
+  'that organization is not linked to this account': 'ORG_NOT_LINKED',
+  "the family timeline belongs to a parent's own children": 'MCP_FAMILY_ONLY',
+  'that AI companion is not supported': 'UNKNOWN_COMPANION',
 };

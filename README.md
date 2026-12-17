@@ -27,6 +27,8 @@ Conflict rules:
 - The same **driver** on two overlapping sessions is saved and flagged.
 - The family timeline flags overlapping commitments for one child, and shows the driver on private sessions.
 
+Claude, ChatGPT, and Grok connect to `https://mcp.allcrewapp.com` with OAuth 2.1. The access token belongs to one signed-in user. Parents need the `"pro"` entitlement before a companion tool runs. Coaches and leaders can read schedules for organizations they lead without Pro. Booking a private session or marking a checklist item packed from a companion calls the same domain methods as the app.
+
 ## How Gherkin drives development
 
 1. Describe the observable outcome in `features/`.
@@ -42,6 +44,7 @@ Conflict rules:
 | `features/private_sessions.feature` | Open slots, bookings, coach/room/child conflicts, driver flags |
 | `features/family_timeline.feature` | Multi-child chronological schedule, conflict flags, driver visibility |
 | `features/subscriptions.feature` | Free tier limits, the `"pro"` entitlement, prices, and the 7-day trial |
+| `features/ai_companion_mcp.feature` | OAuth 2.1 access for Claude, ChatGPT, and Grok at `https://mcp.allcrewapp.com`, Pro gating, family scoping, and the same conflict rules for companion bookings and checklists |
 
 ## Commands
 

@@ -1,10 +1,11 @@
 import { INVITE_CODE_PATTERN, type Deps } from './deps.ts';
 import { isEntitlementActive, offering, PRO_ENTITLEMENT_ID, PRO_TRIAL_DAYS } from './entitlements.ts';
 import { DomainError } from './errors.ts';
+import { isCompanionClient, MCP_PROTOCOL, MCP_RESOURCE } from './mcp.ts';
 import { hashPassword, safeEqual } from './password.ts';
 import { flagOverlapsWithinGroups, intervalsOverlap, normalizeDriver } from './scheduling.ts';
 import type { Store } from './store.ts';
-import { addDays, assertBirthDate, assertRange, timestamp } from './time.ts';
+import { addDays, assertBirthDate, assertRange, inclusiveDayRange, timestamp } from './time.ts';
 import {
   toChildView,
   toOrganizationView,
@@ -14,8 +15,13 @@ import {
   type ChecklistProgress,
   type ChecklistView,
   type ChildRecord,
+  type CompanionChecklist,
+  type CompanionIdentity,
+  type CompanionOpenSlot,
   type EventKind,
   type GroupSchedule,
+  type McpDescription,
+  type OauthGrantRecord,
   type Offering,
   type OrganizationType,
   type OrganizationView,
@@ -593,6 +599,117 @@ export class AllCrewService {
     return entries;
   }
 
+  mcpDescription(): McpDescription {
+    return { resource: MCP_RESOURCE, protocol: MCP_PROTOCOL };
+  }
+
+  async connectCompanion(sessionToken: string, clientName: string): Promise<{ accessToken: string }> {
+    if (!isCompanionClient(clientName)) {
+      throw new DomainError('UNKNOWN_COMPANION', 'That AI companion is not supported');
+    }
+    const user = await this.requireUser(sessionToken);
+    const accessToken = this.deps.newToken();
+    const grant: OauthGrantRecord = {
+      token: accessToken,
+      userId: user.id,
+      clientName,
+      revokedAt: null,
+      createdAt: this.deps.now(),
+    };
+    await this.store.insertOauthGrant(grant);
+    return { accessToken };
+  }
+
+  async revokeCompanion(sessionToken: string, accessToken: string): Promise<void> {
+    const user = await this.requireUser(sessionToken);
+    const grant = await this.store.findOauthGrant(accessToken);
+    if (!grant || grant.userId !== user.id) throw new DomainError('NOT_FOUND', 'AI companion connection not found');
+    if (!grant.revokedAt) await this.store.revokeOauthGrant(accessToken, this.deps.now());
+  }
+
+  async companionIdentity(accessToken: string): Promise<CompanionIdentity> {
+    const { user, grant } = await this.requireCompanion(accessToken);
+    return {
+      userId: user.id,
+      name: user.name,
+      clientName: grant.clientName,
+      resource: MCP_RESOURCE,
+      protocol: MCP_PROTOCOL,
+    };
+  }
+
+  async listCompanionOpenSlots(accessToken: string | null): Promise<CompanionOpenSlot[]> {
+    const { user } = await this.requireCompanion(accessToken);
+    const memberships = await this.store.listMembershipsForUser(user.id);
+    const slots: CompanionOpenSlot[] = [];
+    for (const membership of memberships) {
+      const sessions = await this.asUser(user, (token) => this.listPrivateSessions(token, membership.organizationId));
+      for (const session of sessions) {
+        if (session.status !== 'open') continue;
+        slots.push({
+          startsAt: session.startsAt,
+          endsAt: session.endsAt,
+          roomName: session.roomName,
+          coachName: session.coachName,
+        });
+      }
+    }
+    slots.sort((left, right) => left.startsAt.localeCompare(right.startsAt) || left.roomName.localeCompare(right.roomName));
+    return slots;
+  }
+
+  async readCompanionTimeline(accessToken: string, fromDate: string, toDate: string): Promise<TimelineEntry[]> {
+    const { user } = await this.requireCompanion(accessToken);
+    if (user.role !== 'parent') {
+      throw new DomainError('MCP_FAMILY_ONLY', "The family timeline belongs to a parent's own children");
+    }
+    const range = inclusiveDayRange(fromDate, toDate);
+    const entries = await this.asUser(user, (token) => this.getFamilyTimeline(token));
+    return entries.filter((entry) => entry.startsAt <= range.end && range.start <= entry.endsAt);
+  }
+
+  async readCompanionConflicts(accessToken: string, fromDate: string, toDate: string): Promise<TimelineEntry[]> {
+    const entries = await this.readCompanionTimeline(accessToken, fromDate, toDate);
+    return entries.filter((entry) => entry.childConflict || entry.driverConflict);
+  }
+
+  async readCompanionSchedule(accessToken: string, organizationId: string): Promise<GroupSchedule> {
+    const { user } = await this.requireCompanion(accessToken);
+    const membership = await this.store.findMembership(organizationId, user.id);
+    if (!membership) {
+      throw new DomainError('ORG_NOT_LINKED', 'That organization is not linked to this account');
+    }
+    return this.asUser(user, (token) => this.getGroupSchedule(token, organizationId));
+  }
+
+  async readCompanionChecklist(accessToken: string, checklistId: string, childId: string): Promise<CompanionChecklist> {
+    const { user } = await this.requireCompanion(accessToken);
+    await this.assertChildVisible(user, childId);
+    const checklist = await this.asUser(user, (token) => this.getChecklist(token, checklistId));
+    const progress = await this.asUser(user, (token) => this.getChecklistProgress(token, checklistId, childId));
+    return {
+      category: checklist.category,
+      items: progress.items.map((item) => ({ label: item.label, packed: item.completed })),
+    };
+  }
+
+  async packCompanionItem(accessToken: string, itemId: string, childId: string): Promise<void> {
+    const { user } = await this.requireCompanion(accessToken);
+    await this.assertChildVisible(user, childId);
+    await this.asUser(user, (token) => this.setChecklistItem(token, itemId, childId, true));
+  }
+
+  async bookCompanionSession(
+    accessToken: string,
+    slotId: string,
+    childId: string,
+    driverName: string,
+  ): Promise<PrivateSessionView> {
+    const { user } = await this.requireCompanion(accessToken);
+    await this.assertChildVisible(user, childId);
+    return this.asUser(user, (token) => this.bookPrivateSession(token, slotId, childId, driverName));
+  }
+
   async hasProEntitlement(token: string): Promise<boolean> {
     const user = await this.requireUser(token);
     if (user.role !== 'parent') return false;
@@ -653,6 +770,38 @@ export class AllCrewService {
     if (children.length >= 1 && !(await this.parentHasPro(user))) {
       throw new DomainError('FREE_TIER_CHILD_LIMIT', 'The Free tier allows 1 child. AllCrew Pro is required to link another.');
     }
+  }
+
+  private async requireCompanion(accessToken: string | null): Promise<{ user: UserRecord; grant: OauthGrantRecord }> {
+    if (!accessToken) throw new DomainError('MCP_AUTH_REQUIRED', 'AI companion sign-in is required');
+    const grant = await this.store.findOauthGrant(accessToken);
+    if (!grant) throw new DomainError('MCP_AUTH_REQUIRED', 'AI companion sign-in is required');
+    if (grant.revokedAt) throw new DomainError('MCP_TOKEN_REVOKED', 'The AI companion token is revoked');
+    const user = await this.store.findUserById(grant.userId);
+    if (!user) throw new DomainError('MCP_AUTH_REQUIRED', 'AI companion sign-in is required');
+    if (user.role === 'parent' && !(await this.parentHasPro(user))) {
+      throw new DomainError('MCP_PRO_REQUIRED', 'The AI companion requires AllCrew Pro');
+    }
+    return { user, grant };
+  }
+
+  private async assertChildVisible(user: UserRecord, childId: string): Promise<ChildRecord> {
+    const child = await this.requireChild(childId);
+    if (user.role === 'parent') {
+      if (child.parentUserId !== user.id) throw new DomainError('OTHER_FAMILY', 'That belongs to another family');
+      return child;
+    }
+    const membership = await this.store.findMembership(child.organizationId, user.id);
+    if (!membership || membership.role !== 'leader') {
+      throw new DomainError('OTHER_FAMILY', 'That belongs to another family');
+    }
+    return child;
+  }
+
+  private async asUser<T>(user: UserRecord, action: (token: string) => Promise<T>): Promise<T> {
+    const token = this.deps.newToken();
+    await this.store.insertAuthSession({ token, userId: user.id, createdAt: this.deps.now() });
+    return action(token);
   }
 
   private async requireUser(token: string): Promise<UserRecord> {

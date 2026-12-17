@@ -14,6 +14,13 @@ export function timestamp(date: string, time: string): string {
   return `${date}T${time}:00`;
 }
 
+export function inclusiveDayRange(fromDate: string, toDate: string): { start: string; end: string } {
+  if (!DATE.test(fromDate) || !DATE.test(toDate) || fromDate > toDate) {
+    throw new DomainError('VALIDATION', 'The date range is not valid');
+  }
+  return { start: `${fromDate}T00:00:00`, end: `${toDate}T23:59:59` };
+}
+
 export function assertRange(startsAt: string, endsAt: string): void {
   if (!(startsAt < endsAt)) {
     throw new DomainError('VALIDATION', 'The end time must be after the start time');

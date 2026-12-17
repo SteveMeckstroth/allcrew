@@ -12,6 +12,7 @@ import type {
   EntitlementRecord,
   EntitlementSource,
   EntitlementStatus,
+  OauthGrantRecord,
   EventKind,
   EventRecord,
   MembershipRecord,
@@ -155,6 +156,14 @@ interface BookingRow {
   created_at: string;
 }
 
+interface OauthGrantRow {
+  token: string;
+  user_id: string;
+  client_name: string;
+  revoked_at: string | null;
+  created_at: string;
+}
+
 interface EntitlementRow {
   user_id: string;
   entitlement_id: string;
@@ -216,6 +225,30 @@ export class D1Store implements Store {
   async findAuthSession(token: string): Promise<AuthSessionRecord | null> {
     const row = await this.first<SessionRow>('SELECT * FROM auth_sessions WHERE token = ?', [token]);
     return row ? { token: row.token, userId: row.user_id, createdAt: row.created_at } : null;
+  }
+
+  async insertOauthGrant(grant: OauthGrantRecord): Promise<void> {
+    await this.run(
+      `INSERT INTO oauth_grants (token, user_id, client_name, revoked_at, created_at) VALUES (?, ?, ?, ?, ?)`,
+      [grant.token, grant.userId, grant.clientName, grant.revokedAt, grant.createdAt],
+    );
+  }
+
+  async findOauthGrant(token: string): Promise<OauthGrantRecord | null> {
+    const row = await this.first<OauthGrantRow>('SELECT * FROM oauth_grants WHERE token = ?', [token]);
+    return row
+      ? {
+          token: row.token,
+          userId: row.user_id,
+          clientName: row.client_name,
+          revokedAt: row.revoked_at,
+          createdAt: row.created_at,
+        }
+      : null;
+  }
+
+  async revokeOauthGrant(token: string, revokedAt: string): Promise<void> {
+    await this.run('UPDATE oauth_grants SET revoked_at = ? WHERE token = ?', [revokedAt, token]);
   }
 
   async insertOrganization(org: OrganizationRecord): Promise<void> {

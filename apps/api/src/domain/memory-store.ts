@@ -3,6 +3,7 @@ import type {
   AssignmentRecord,
   AuthSessionRecord,
   BookingRecord,
+  OauthGrantRecord,
   ChecklistCheckRecord,
   ChecklistItemRecord,
   ChecklistRecord,
@@ -25,6 +26,7 @@ function clone<T>(value: T): T {
 export class MemoryStore implements Store {
   private readonly users: UserRecord[] = [];
   private readonly sessions: AuthSessionRecord[] = [];
+  private readonly oauthGrants: OauthGrantRecord[] = [];
   private readonly organizations: OrganizationRecord[] = [];
   private readonly memberships: MembershipRecord[] = [];
   private readonly children: ChildRecord[] = [];
@@ -58,6 +60,19 @@ export class MemoryStore implements Store {
 
   async findAuthSession(token: string): Promise<AuthSessionRecord | null> {
     return clone(this.sessions.find((session) => session.token === token) ?? null);
+  }
+
+  async insertOauthGrant(grant: OauthGrantRecord): Promise<void> {
+    this.oauthGrants.push(clone(grant));
+  }
+
+  async findOauthGrant(token: string): Promise<OauthGrantRecord | null> {
+    return clone(this.oauthGrants.find((grant) => grant.token === token) ?? null);
+  }
+
+  async revokeOauthGrant(token: string, revokedAt: string): Promise<void> {
+    const grant = this.oauthGrants.find((existing) => existing.token === token);
+    if (grant) grant.revokedAt = revokedAt;
   }
 
   async insertOrganization(org: OrganizationRecord): Promise<void> {

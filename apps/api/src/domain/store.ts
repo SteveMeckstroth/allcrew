@@ -2,6 +2,7 @@ import type {
   AssignmentRecord,
   AuthSessionRecord,
   BookingRecord,
+  OauthGrantRecord,
   ChecklistCheckRecord,
   ChecklistItemRecord,
   ChecklistRecord,
@@ -24,6 +25,10 @@ export interface Store {
 
   insertAuthSession(session: AuthSessionRecord): Promise<void>;
   findAuthSession(token: string): Promise<AuthSessionRecord | null>;
+
+  insertOauthGrant(grant: OauthGrantRecord): Promise<void>;
+  findOauthGrant(token: string): Promise<OauthGrantRecord | null>;
+  revokeOauthGrant(token: string, revokedAt: string): Promise<void>;
 
   insertOrganization(org: OrganizationRecord): Promise<void>;
   findOrganizationById(id: string): Promise<OrganizationRecord | null>;

@@ -57,6 +57,14 @@ export interface AuthSessionRecord {
   createdAt: string;
 }
 
+export interface OauthGrantRecord {
+  token: string;
+  userId: string;
+  clientName: string;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
 export interface OrganizationRecord {
   id: string;
   name: string;
@@ -255,6 +263,31 @@ export interface PrivateSessionView {
     driverName: string;
     driverOverlap: boolean;
   } | null;
+}
+
+export interface McpDescription {
+  resource: string;
+  protocol: string;
+}
+
+export interface CompanionIdentity {
+  userId: string;
+  name: string;
+  clientName: string;
+  resource: string;
+  protocol: string;
+}
+
+export interface CompanionOpenSlot {
+  startsAt: string;
+  endsAt: string;
+  roomName: string;
+  coachName: string;
+}
+
+export interface CompanionChecklist {
+  category: ChecklistCategory;
+  items: { label: string; packed: boolean }[];
 }
 
 export interface TimelineEntry {
