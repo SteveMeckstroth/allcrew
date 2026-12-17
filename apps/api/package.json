@@ -1,0 +1,17 @@
+{
+  "name": "@allcrew/api",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "typecheck": "tsc --noEmit",
+    "types": "wrangler types",
+    "migrate:local": "wrangler d1 migrations apply allcrew --local"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.3",
+    "typescript": "~6.0.3",
+    "wrangler": "^4.175.0"
+  }
+}

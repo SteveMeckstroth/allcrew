@@ -1,0 +1,23 @@
+{
+  "name": "allcrew",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AllCrew helps families and leaders coordinate youth activities.",
+  "workspaces": [
+    "apps/*"
+  ],
+  "scripts": {
+    "test:bdd": "NODE_OPTIONS='--import tsx' cucumber-js --config cucumber.mjs",
+    "typecheck": "npm run typecheck -w @allcrew/api && npm run typecheck -w @allcrew/mobile",
+    "dev:api": "npm run dev -w @allcrew/api",
+    "migrate:local": "npm run migrate:local -w @allcrew/api",
+    "start:mobile": "npm run start -w @allcrew/mobile"
+  },
+  "devDependencies": {
+    "@cucumber/cucumber": "^13.3.0",
+    "tsx": "^4.21.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

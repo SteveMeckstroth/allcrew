@@ -1,0 +1,23 @@
+# Local and deployed Worker for the AllCrew API.
+# Replace database_id after `npx wrangler d1 create allcrew` before the first real deploy.
+name = "allcrew-api"
+main = "src/index.ts"
+compatibility_date = "2026-12-17"
+compatibility_flags = ["nodejs_compat"]
+
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 1
+
+[[d1_databases]]
+binding = "DB"
+database_name = "allcrew"
+database_id = "a11c0e00-4f3d-4a1e-9c2b-8d6e5f4a3b21"
+migrations_dir = "migrations"
