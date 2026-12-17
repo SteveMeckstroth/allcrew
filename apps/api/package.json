@@ -7,7 +7,8 @@
     "dev": "wrangler dev",
     "typecheck": "tsc --noEmit",
     "types": "wrangler types",
-    "migrate:local": "wrangler d1 migrations apply allcrew --local"
+    "test:http": "node --import tsx --test tests/http/*.test.ts",
+    "migrate:local": "wrangler d1 migrations apply allcrew-db --local"
   },
   "devDependencies": {
     "@types/node": "^22.19.3",

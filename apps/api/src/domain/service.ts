@@ -868,6 +868,43 @@ export class AllCrewService {
     });
   }
 
+  async applyRevenueCatEvent(input: {
+    appUserId: string;
+    type: string;
+    entitlementIds: string[];
+    endsAt: string | null;
+  }): Promise<{ applied: boolean }> {
+    if (input.type === 'TEST') return { applied: false };
+    if (input.entitlementIds.length > 0 && !input.entitlementIds.includes(PRO_ENTITLEMENT_ID)) {
+      return { applied: false };
+    }
+    const expired = input.type === 'EXPIRATION' || input.type === 'SUBSCRIPTION_PAUSED';
+    const active =
+      input.type === 'INITIAL_PURCHASE' ||
+      input.type === 'RENEWAL' ||
+      input.type === 'UNCANCELLATION' ||
+      input.type === 'NON_RENEWING_PURCHASE' ||
+      input.type === 'PRODUCT_CHANGE' ||
+      input.type === 'SUBSCRIPTION_EXTENDED' ||
+      input.type === 'TEMPORARY_ENTITLEMENT_GRANT' ||
+      input.type === 'REFUND_REVERSED' ||
+      input.type === 'CANCELLATION' ||
+      input.type === 'BILLING_ISSUE';
+    if (!expired && !active) return { applied: false };
+    const user = await this.store.findUserById(input.appUserId);
+    if (!user || user.role !== 'parent') return { applied: false };
+    const now = this.deps.now();
+    await this.store.upsertEntitlement({
+      userId: user.id,
+      entitlementId: PRO_ENTITLEMENT_ID,
+      source: 'revenuecat',
+      status: expired ? 'expired' : 'active',
+      endsAt: input.endsAt ?? (expired ? now : '9999-12-31T23:59:59'),
+      updatedAt: now,
+    });
+    return { applied: true };
+  }
+
   async applyPurchasedEntitlement(input: { userId: string; entitlementId: string; endsAt: string }): Promise<void> {
     if (input.entitlementId !== PRO_ENTITLEMENT_ID) {
       throw new DomainError('UNKNOWN_ENTITLEMENT', 'Only the pro entitlement is recognized');

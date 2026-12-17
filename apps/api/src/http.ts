@@ -1,6 +1,5 @@
 import { DomainError } from './domain/errors.ts';
 import type { AllCrewService } from './domain/service.ts';
-import { handleMcpRequest, isMcpPath } from './mcp-http.ts';
 import {
   isChecklistCategory,
   isEventKind,
@@ -8,19 +7,53 @@ import {
   isSubgroupKind,
   type Role,
 } from './domain/types.ts';
+import { handleMcpRequest, isMcpPath } from './mcp-http.ts';
+import { assertRevenueCatAuth, parseRevenueCatEvent } from './revenuecat.ts';
 
 const MAX_BODY_BYTES = 1_000_000;
 
-export async function handleRequest(request: Request, service: AllCrewService): Promise<Response> {
+const CORS_HEADERS: Readonly<Record<string, string>> = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-methods': 'GET, POST, OPTIONS',
+  'access-control-allow-headers': 'Authorization, Content-Type',
+  'access-control-max-age': '86400',
+};
+
+export interface RequestBindings {
+  pingDatabase?: () => Promise<void>;
+  revenueCatWebhookAuth?: string;
+}
+
+export async function handleRequest(
+  request: Request,
+  service: AllCrewService,
+  bindings: RequestBindings = {},
+): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname;
   const method = request.method.toUpperCase();
-  if (isMcpPath(path)) return handleMcpRequest(request, service);
+  if (method === 'OPTIONS') return withCors(new Response(null, { status: 204 }));
+  if (isMcpPath(path)) return withCors(await handleMcpRequest(request, service));
   console.log(JSON.stringify({ service: 'allcrew-api', level: 'info', msg: 'request', method, path }));
 
   try {
+    return withCors(await route(request, service, bindings, url, path, method));
+  } catch (error) {
+    return withCors(toErrorResponse(error, method, path));
+  }
+}
+
+async function route(
+  request: Request,
+  service: AllCrewService,
+  bindings: RequestBindings,
+  url: URL,
+  path: string,
+  method: string,
+): Promise<Response> {
+  try {
     if (method === 'GET' && path === '/health') {
-      return json({ ok: true, service: 'allcrew-api' });
+      return health(bindings);
     }
     if (method === 'GET' && path === '/v1/offering') {
       return json(service.offering());
@@ -43,6 +76,12 @@ export async function handleRequest(request: Request, service: AllCrewService): 
         password: requiredString(body, 'password'),
       });
       return json(session);
+    }
+    if (method === 'POST' && path === '/v1/webhooks/revenuecat') {
+      await assertRevenueCatAuth(request, bindings.revenueCatWebhookAuth);
+      const body = await readJson(request);
+      const result = await service.applyRevenueCatEvent(parseRevenueCatEvent(body));
+      return json({ ok: true, applied: result.applied });
     }
 
     const token = bearer(request);
@@ -213,6 +252,18 @@ export async function handleRequest(request: Request, service: AllCrewService): 
   }
 }
 
+async function health(bindings: RequestBindings): Promise<Response> {
+  try {
+    if (!bindings.pingDatabase) throw new Error('D1 binding is missing');
+    await bindings.pingDatabase();
+    return json({ ok: true, service: 'allcrew-api', db: 'connected' });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'unknown';
+    console.error(JSON.stringify({ service: 'allcrew-api', level: 'error', msg: 'd1_ping_failed', error: message }));
+    return json({ ok: false, service: 'allcrew-api', db: 'unavailable' }, 503);
+  }
+}
+
 function bearer(request: Request): string {
   const header = request.headers.get('authorization') ?? '';
   const match = /^Bearer\s+(\S+)$/.exec(header);
@@ -308,4 +359,10 @@ function json(data: unknown, status = 200): Response {
     status,
     headers: { 'content-type': 'application/json; charset=utf-8' },
   });
+}
+
+function withCors(response: Response): Response {
+  const headers = new Headers(response.headers);
+  for (const [key, value] of Object.entries(CORS_HEADERS)) headers.set(key, value);
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
