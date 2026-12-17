@@ -12,6 +12,8 @@ import type {
   EntitlementRecord,
   EntitlementSource,
   EntitlementStatus,
+  OauthAuthorizationCodeRecord,
+  OauthClientRecord,
   OauthGrantRecord,
   EventKind,
   EventRecord,
@@ -156,10 +158,32 @@ interface BookingRow {
   created_at: string;
 }
 
+interface OauthClientRow {
+  client_id: string;
+  client_name: string;
+  redirect_uris: string;
+  token_endpoint_auth_method: 'none';
+  created_at: string;
+}
+
+interface OauthCodeRow {
+  code: string;
+  client_id: string;
+  user_id: string;
+  redirect_uri: string;
+  code_challenge: string;
+  expires_at: string;
+  used_at: string | null;
+  created_at: string;
+}
+
 interface OauthGrantRow {
   token: string;
   user_id: string;
+  client_id: string | null;
   client_name: string;
+  refresh_token: string;
+  expires_at: string;
   revoked_at: string | null;
   created_at: string;
 }
@@ -229,26 +253,85 @@ export class D1Store implements Store {
 
   async insertOauthGrant(grant: OauthGrantRecord): Promise<void> {
     await this.run(
-      `INSERT INTO oauth_grants (token, user_id, client_name, revoked_at, created_at) VALUES (?, ?, ?, ?, ?)`,
-      [grant.token, grant.userId, grant.clientName, grant.revokedAt, grant.createdAt],
+      `INSERT INTO oauth_grants (
+         token, user_id, client_id, client_name, refresh_token, expires_at, revoked_at, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        grant.token,
+        grant.userId,
+        grant.clientId,
+        grant.clientName,
+        grant.refreshToken,
+        grant.expiresAt,
+        grant.revokedAt,
+        grant.createdAt,
+      ],
     );
   }
 
   async findOauthGrant(token: string): Promise<OauthGrantRecord | null> {
     const row = await this.first<OauthGrantRow>('SELECT * FROM oauth_grants WHERE token = ?', [token]);
+    return row ? mapOauthGrant(row) : null;
+  }
+
+  async findOauthGrantByRefreshToken(refreshToken: string): Promise<OauthGrantRecord | null> {
+    const row = await this.first<OauthGrantRow>('SELECT * FROM oauth_grants WHERE refresh_token = ?', [refreshToken]);
+    return row ? mapOauthGrant(row) : null;
+  }
+
+  async revokeOauthGrant(token: string, revokedAt: string): Promise<void> {
+    await this.run('UPDATE oauth_grants SET revoked_at = ? WHERE token = ?', [revokedAt, token]);
+  }
+
+  async insertOauthClient(client: OauthClientRecord): Promise<void> {
+    await this.run(
+      `INSERT INTO oauth_clients (client_id, client_name, redirect_uris, token_endpoint_auth_method, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
+      [client.clientId, client.clientName, JSON.stringify(client.redirectUris), client.tokenEndpointAuthMethod, client.createdAt],
+    );
+  }
+
+  async findOauthClient(clientId: string): Promise<OauthClientRecord | null> {
+    const row = await this.first<OauthClientRow>('SELECT * FROM oauth_clients WHERE client_id = ?', [clientId]);
+    if (!row) return null;
+    const redirectUris = JSON.parse(row.redirect_uris) as unknown;
+    if (!Array.isArray(redirectUris) || redirectUris.some((uri) => typeof uri !== 'string')) return null;
+    return {
+      clientId: row.client_id,
+      clientName: row.client_name,
+      redirectUris,
+      tokenEndpointAuthMethod: 'none',
+      createdAt: row.created_at,
+    };
+  }
+
+  async insertAuthorizationCode(code: OauthAuthorizationCodeRecord): Promise<void> {
+    await this.run(
+      `INSERT INTO oauth_authorization_codes (
+         code, client_id, user_id, redirect_uri, code_challenge, expires_at, used_at, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [code.code, code.clientId, code.userId, code.redirectUri, code.codeChallenge, code.expiresAt, code.usedAt, code.createdAt],
+    );
+  }
+
+  async findAuthorizationCode(code: string): Promise<OauthAuthorizationCodeRecord | null> {
+    const row = await this.first<OauthCodeRow>('SELECT * FROM oauth_authorization_codes WHERE code = ?', [code]);
     return row
       ? {
-          token: row.token,
+          code: row.code,
+          clientId: row.client_id,
           userId: row.user_id,
-          clientName: row.client_name,
-          revokedAt: row.revoked_at,
+          redirectUri: row.redirect_uri,
+          codeChallenge: row.code_challenge,
+          expiresAt: row.expires_at,
+          usedAt: row.used_at,
           createdAt: row.created_at,
         }
       : null;
   }
 
-  async revokeOauthGrant(token: string, revokedAt: string): Promise<void> {
-    await this.run('UPDATE oauth_grants SET revoked_at = ? WHERE token = ?', [revokedAt, token]);
+  async markAuthorizationCodeUsed(code: string, usedAt: string): Promise<void> {
+    await this.run('UPDATE oauth_authorization_codes SET used_at = ? WHERE code = ?', [usedAt, code]);
   }
 
   async insertOrganization(org: OrganizationRecord): Promise<void> {
@@ -517,6 +600,19 @@ export class D1Store implements Store {
         }
       : null;
   }
+}
+
+function mapOauthGrant(row: OauthGrantRow): OauthGrantRecord {
+  return {
+    token: row.token,
+    userId: row.user_id,
+    clientId: row.client_id,
+    clientName: row.client_name,
+    refreshToken: row.refresh_token,
+    expiresAt: row.expires_at,
+    revokedAt: row.revoked_at,
+    createdAt: row.created_at,
+  };
 }
 
 function mapUser(row: UserRow): UserRecord {

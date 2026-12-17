@@ -27,7 +27,15 @@ export function assertRange(startsAt: string, endsAt: string): void {
   }
 }
 
+export function addMinutes(naive: string, minutes: number): string {
+  return shiftNaive(naive, minutes * 60 * 1000);
+}
+
 export function addDays(naive: string, days: number): string {
+  return shiftNaive(naive, days * 24 * 60 * 60 * 1000);
+}
+
+function shiftNaive(naive: string, deltaMs: number): string {
   const match = NAIVE.exec(naive);
   if (!match) {
     throw new DomainError('VALIDATION', 'Timestamp must be YYYY-MM-DDTHH:mm:ss');
@@ -39,7 +47,7 @@ export function addDays(naive: string, days: number): string {
   const minute = Number(match[5]);
   const second = Number(match[6]);
   const utc = Date.UTC(year, month - 1, day, hour, minute, second);
-  const next = new Date(utc + days * 24 * 60 * 60 * 1000);
+  const next = new Date(utc + deltaMs);
   const pad = (value: number) => String(value).padStart(2, '0');
   return `${next.getUTCFullYear()}-${pad(next.getUTCMonth() + 1)}-${pad(next.getUTCDate())}T${pad(next.getUTCHours())}:${pad(next.getUTCMinutes())}:${pad(next.getUTCSeconds())}`;
 }

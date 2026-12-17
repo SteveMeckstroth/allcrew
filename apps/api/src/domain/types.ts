@@ -60,8 +60,30 @@ export interface AuthSessionRecord {
 export interface OauthGrantRecord {
   token: string;
   userId: string;
+  clientId: string | null;
   clientName: string;
+  refreshToken: string;
+  expiresAt: string;
   revokedAt: string | null;
+  createdAt: string;
+}
+
+export interface OauthClientRecord {
+  clientId: string;
+  clientName: string;
+  redirectUris: string[];
+  tokenEndpointAuthMethod: 'none';
+  createdAt: string;
+}
+
+export interface OauthAuthorizationCodeRecord {
+  code: string;
+  clientId: string;
+  userId: string;
+  redirectUri: string;
+  codeChallenge: string;
+  expiresAt: string;
+  usedAt: string | null;
   createdAt: string;
 }
 
@@ -283,6 +305,11 @@ export interface CompanionOpenSlot {
   endsAt: string;
   roomName: string;
   coachName: string;
+}
+
+export interface McpToolResult {
+  text: string;
+  data: unknown;
 }
 
 export interface CompanionChecklist {

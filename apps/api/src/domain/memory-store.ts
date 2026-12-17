@@ -3,6 +3,8 @@ import type {
   AssignmentRecord,
   AuthSessionRecord,
   BookingRecord,
+  OauthAuthorizationCodeRecord,
+  OauthClientRecord,
   OauthGrantRecord,
   ChecklistCheckRecord,
   ChecklistItemRecord,
@@ -27,6 +29,8 @@ export class MemoryStore implements Store {
   private readonly users: UserRecord[] = [];
   private readonly sessions: AuthSessionRecord[] = [];
   private readonly oauthGrants: OauthGrantRecord[] = [];
+  private readonly oauthClients: OauthClientRecord[] = [];
+  private readonly authorizationCodes: OauthAuthorizationCodeRecord[] = [];
   private readonly organizations: OrganizationRecord[] = [];
   private readonly memberships: MembershipRecord[] = [];
   private readonly children: ChildRecord[] = [];
@@ -70,9 +74,34 @@ export class MemoryStore implements Store {
     return clone(this.oauthGrants.find((grant) => grant.token === token) ?? null);
   }
 
+  async findOauthGrantByRefreshToken(refreshToken: string): Promise<OauthGrantRecord | null> {
+    return clone(this.oauthGrants.find((grant) => grant.refreshToken === refreshToken) ?? null);
+  }
+
   async revokeOauthGrant(token: string, revokedAt: string): Promise<void> {
     const grant = this.oauthGrants.find((existing) => existing.token === token);
     if (grant) grant.revokedAt = revokedAt;
+  }
+
+  async insertOauthClient(client: OauthClientRecord): Promise<void> {
+    this.oauthClients.push(clone(client));
+  }
+
+  async findOauthClient(clientId: string): Promise<OauthClientRecord | null> {
+    return clone(this.oauthClients.find((client) => client.clientId === clientId) ?? null);
+  }
+
+  async insertAuthorizationCode(code: OauthAuthorizationCodeRecord): Promise<void> {
+    this.authorizationCodes.push(clone(code));
+  }
+
+  async findAuthorizationCode(code: string): Promise<OauthAuthorizationCodeRecord | null> {
+    return clone(this.authorizationCodes.find((existing) => existing.code === code) ?? null);
+  }
+
+  async markAuthorizationCodeUsed(code: string, usedAt: string): Promise<void> {
+    const existing = this.authorizationCodes.find((candidate) => candidate.code === code);
+    if (existing) existing.usedAt = usedAt;
   }
 
   async insertOrganization(org: OrganizationRecord): Promise<void> {

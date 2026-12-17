@@ -27,7 +27,7 @@ Conflict rules:
 - The same **driver** on two overlapping sessions is saved and flagged.
 - The family timeline flags overlapping commitments for one child, and shows the driver on private sessions.
 
-Claude, ChatGPT, and Grok connect to `https://mcp.allcrewapp.com` with OAuth 2.1. The access token belongs to one signed-in user. Parents need the `"pro"` entitlement before a companion tool runs. Coaches and leaders can read schedules for organizations they lead without Pro. Booking a private session or marking a checklist item packed from a companion calls the same domain methods as the app.
+Grok's connector marketplace, Claude Connectors, and ChatGPT Connectors share one Streamable HTTP server at `https://mcp.allcrewapp.com/mcp`. OAuth 2.1 discovery (`/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server`), dynamic client registration, and PKCE (`S256`) are the same for each product. The tool catalog marks reads with `readOnlyHint` and marks bookings and packing as non-destructive mutations. A missing, expired, or revoked token gets HTTP 401 and the protected-resource challenge. Parents need the `"pro"` entitlement before a companion tool runs. Coaches and leaders can read schedules for organizations they lead without Pro. Booking a private session or marking a checklist item packed calls the same domain methods as the app.
 
 ## How Gherkin drives development
 
@@ -44,7 +44,7 @@ Claude, ChatGPT, and Grok connect to `https://mcp.allcrewapp.com` with OAuth 2.1
 | `features/private_sessions.feature` | Open slots, bookings, coach/room/child conflicts, driver flags |
 | `features/family_timeline.feature` | Multi-child chronological schedule, conflict flags, driver visibility |
 | `features/subscriptions.feature` | Free tier limits, the `"pro"` entitlement, prices, and the 7-day trial |
-| `features/ai_companion_mcp.feature` | OAuth 2.1 access for Claude, ChatGPT, and Grok at `https://mcp.allcrewapp.com`, Pro gating, family scoping, and the same conflict rules for companion bookings and checklists |
+| `features/ai_companion_mcp.feature` | One Streamable HTTP MCP server for Grok, Claude, and ChatGPT at `https://mcp.allcrewapp.com/mcp`, with OAuth 2.1 discovery, PKCE, dynamic registration, tool safety annotations, Pro gating, family scoping, and the same conflict rules |
 
 ## Commands
 

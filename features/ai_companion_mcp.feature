@@ -1,8 +1,15 @@
 Feature: AI companion MCP access
-  Claude, ChatGPT, and Grok connect over HTTPS to the AllCrew remote MCP server
-  at https://mcp.allcrewapp.com and authenticate with OAuth 2.1.
+  Grok's connector marketplace, Claude Connectors, and ChatGPT Connectors all
+  use one Streamable HTTP MCP server at https://mcp.allcrewapp.com/mcp.
+  OAuth 2.1 discovery, dynamic client registration, and PKCE are the same for
+  every product, so none of them needs a custom adapter.
+  The tool catalog says which tools only read data and which ones book a
+  session or mark a checklist item packed. Those writes are not destructive.
+  Marking an item packed can be repeated safely. Booking a session cannot.
   The companion acts as the signed-in AllCrew user. It can read and update only
   that user's own family, children, and linked organizations.
+  A missing, unknown, expired, or revoked access token is rejected with HTTP 401
+  and the OAuth protected-resource challenge.
   AI companion tools are an AllCrew Pro perk for parents. A free parent gets a
   clear upgrade-required error. Coaches and leaders get free read and schedule
   access for their own organizations.
@@ -15,6 +22,73 @@ Feature: AI companion MCP access
   Scenario: The companion server is the OAuth 2.1 resource at mcp.allcrewapp.com
     Then the AI companion MCP server is "https://mcp.allcrewapp.com"
     And AI companions authenticate with "OAuth 2.1"
+
+  Scenario: One Streamable HTTP endpoint publishes OAuth discovery for every marketplace
+    When a companion reads the OAuth protected resource metadata
+    Then the protected resource is "https://mcp.allcrewapp.com/mcp"
+    And the authorization server is "https://mcp.allcrewapp.com"
+    When a companion reads the OAuth authorization server metadata
+    Then the authorization server advertises the "authorization_code" grant
+    And the authorization server advertises the "refresh_token" grant
+    And PKCE method "S256" is advertised
+    And dynamic client registration is advertised
+    And public clients authenticate at the token endpoint with "none"
+    When a companion opens the MCP endpoint
+    Then the MCP protocol version is "2025-06-18"
+    When a companion posts to the MCP endpoint without asking for Streamable HTTP
+    Then the MCP call is rejected with status 406
+
+  Scenario Outline: Grok, Claude, and ChatGPT register and connect with PKCE
+    Given "Jordan Parent" has AllCrew Pro
+    When the "<companion>" marketplace client registers with redirect "<redirect>"
+    And the "<companion>" client connects "Jordan Parent" with PKCE
+    Then the "<companion>" companion acts as "Jordan Parent"
+
+    Examples:
+      | companion | redirect                                         |
+      | Grok      | https://clients.example/grok/callback           |
+      | Claude    | https://clients.example/claude/callback         |
+      | ChatGPT   | https://clients.example/chatgpt/callback        |
+
+  Scenario: Authorization without PKCE is refused, and a bad verifier does not match
+    Given "Jordan Parent" has AllCrew Pro
+    When the "Grok" marketplace client registers with redirect "https://clients.example/grok/callback"
+    And the "Grok" client attempts to authorize "Jordan Parent" without PKCE
+    Then the action is refused because "PKCE is required"
+    When the "Grok" client requests authorization for "Jordan Parent" using PKCE
+    And the "Grok" client attempts to exchange the authorization code with the wrong PKCE verifier
+    Then the action is refused because "the PKCE verifier does not match"
+
+  Scenario: A used authorization code cannot be exchanged again, and refresh retires the old token
+    Given "Jordan Parent" has AllCrew Pro
+    When the "Claude" marketplace client registers with redirect "https://clients.example/claude/callback"
+    And the "Claude" client connects "Jordan Parent" with PKCE
+    And the "Claude" client attempts to exchange the same authorization code again
+    Then the action is refused because "the authorization code is no longer valid"
+    When the "Claude" client refreshes its access token
+    Then the "Claude" companion acts as "Jordan Parent"
+    When the previous MCP access token calls "open_private_sessions" on the MCP endpoint
+    Then the MCP call is rejected with status 401
+    And the MCP challenge points at the OAuth protected resource metadata
+
+  Scenario: The tool catalog separates reads from bookings and packing
+    Given "Jordan Parent" has AllCrew Pro
+    And "Jordan Parent" connects the "Claude" AI companion
+    When the "Claude" companion for "Jordan Parent" lists MCP tools
+    Then "family_timeline" is a read-only MCP tool
+    And "schedule_conflicts" is a read-only MCP tool
+    And "child_checklist" is a read-only MCP tool
+    And "open_private_sessions" is a read-only MCP tool
+    And "organization_schedule" is a read-only MCP tool
+    And "book_private_session" is a mutating MCP tool
+    And "book_private_session" is not a destructive MCP tool
+    And "book_private_session" is not an idempotent MCP tool
+    And "mark_checklist_item_packed" is a mutating MCP tool
+    And "mark_checklist_item_packed" is not a destructive MCP tool
+    And "mark_checklist_item_packed" is an idempotent MCP tool
+    And every MCP tool has a plain-language description
+    When the "Claude" companion for "Jordan Parent" calls "open_private_sessions" on the MCP endpoint
+    Then the MCP tool result is an empty list of open private sessions
 
   Scenario Outline: Claude, ChatGPT, and Grok connect as the signed-in user
     Given "Jordan Parent" has AllCrew Pro
@@ -33,17 +107,29 @@ Feature: AI companion MCP access
     Then the action is refused because "that AI companion is not supported"
 
   Scenario: A companion call without a valid token is rejected
-    When an AI companion attempts to list open private sessions without a token
-    Then the action is refused because "AI companion sign-in is required"
-    When an AI companion attempts to list open private sessions with token "not-a-real-token"
-    Then the action is refused because "AI companion sign-in is required"
+    When an AI companion calls "open_private_sessions" on the MCP endpoint without a token
+    Then the MCP call is rejected with status 401
+    And the MCP challenge points at the OAuth protected resource metadata
+    When an AI companion calls "open_private_sessions" on the MCP endpoint with token "not-a-real-token"
+    Then the MCP call is rejected with status 401
+    And the MCP challenge points at the OAuth protected resource metadata
 
   Scenario: A revoked companion token is rejected
     Given "Jordan Parent" has AllCrew Pro
     And "Jordan Parent" connects the "Grok" AI companion
     When "Jordan Parent" revokes the "Grok" AI companion
-    And the "Grok" companion for "Jordan Parent" attempts to list open private sessions
-    Then the action is refused because "the AI companion token is revoked"
+    And the "Grok" companion for "Jordan Parent" calls "open_private_sessions" on the MCP endpoint
+    Then the MCP call is rejected with status 401
+    And the MCP challenge points at the OAuth protected resource metadata
+
+  Scenario: An expired companion token is rejected
+    Given "Jordan Parent" has AllCrew Pro
+    And the current time is "2026-05-01T12:00:00"
+    And "Jordan Parent" connects the "ChatGPT" AI companion
+    When the current time is "2026-05-01T13:00:00"
+    And the "ChatGPT" companion for "Jordan Parent" calls "open_private_sessions" on the MCP endpoint
+    Then the MCP call is rejected with status 401
+    And the MCP challenge points at the OAuth protected resource metadata
 
   Scenario: A companion cannot read another family's data
     Given "Avery Coach" leads the "Sports Team" organization "Riverside Soccer"

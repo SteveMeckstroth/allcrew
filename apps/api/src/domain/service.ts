@@ -1,11 +1,13 @@
 import { INVITE_CODE_PATTERN, type Deps } from './deps.ts';
 import { isEntitlementActive, offering, PRO_ENTITLEMENT_ID, PRO_TRIAL_DAYS } from './entitlements.ts';
 import { DomainError } from './errors.ts';
-import { isCompanionClient, MCP_PROTOCOL, MCP_RESOURCE } from './mcp.ts';
+import { ACCESS_TOKEN_MINUTES, AUTH_CODE_MINUTES, isCompanionClient, MCP_PROTOCOL, MCP_RESOURCE } from './mcp.ts';
+import { findMcpTool, mcpToolCatalog, type McpToolDefinition } from './mcp-tools.ts';
 import { hashPassword, safeEqual } from './password.ts';
+import { assertVerifier, pkceChallenge } from './pkce.ts';
 import { flagOverlapsWithinGroups, intervalsOverlap, normalizeDriver } from './scheduling.ts';
 import type { Store } from './store.ts';
-import { addDays, assertBirthDate, assertRange, inclusiveDayRange, timestamp } from './time.ts';
+import { addDays, addMinutes, assertBirthDate, assertRange, inclusiveDayRange, timestamp } from './time.ts';
 import {
   toChildView,
   toOrganizationView,
@@ -21,6 +23,8 @@ import {
   type EventKind,
   type GroupSchedule,
   type McpDescription,
+  type McpToolResult,
+  type OauthClientRecord,
   type OauthGrantRecord,
   type Offering,
   type OrganizationType,
@@ -608,16 +612,148 @@ export class AllCrewService {
       throw new DomainError('UNKNOWN_COMPANION', 'That AI companion is not supported');
     }
     const user = await this.requireUser(sessionToken);
-    const accessToken = this.deps.newToken();
-    const grant: OauthGrantRecord = {
-      token: accessToken,
-      userId: user.id,
+    const issued = await this.issueCompanionGrant(user.id, clientName, null);
+    return { accessToken: issued.accessToken };
+  }
+
+  async registerOauthClient(input: {
+    clientName: string;
+    redirectUris: string[];
+    tokenEndpointAuthMethod?: string;
+  }): Promise<OauthClientRecord> {
+    const clientName = requiredText(input.clientName, 'Client name');
+    if (input.redirectUris.length === 0) throw new DomainError('VALIDATION', 'A redirect URI is required');
+    const redirectUris = input.redirectUris.map((uri) => assertHttpsRedirect(uri));
+    const method = input.tokenEndpointAuthMethod ?? 'none';
+    if (method !== 'none') {
+      throw new DomainError('PUBLIC_CLIENT_REQUIRED', 'Marketplace clients use PKCE without a client secret');
+    }
+    const client: OauthClientRecord = {
+      clientId: this.deps.newId(),
       clientName,
-      revokedAt: null,
+      redirectUris,
+      tokenEndpointAuthMethod: 'none',
       createdAt: this.deps.now(),
     };
-    await this.store.insertOauthGrant(grant);
-    return { accessToken };
+    await this.store.insertOauthClient(client);
+    return client;
+  }
+
+  async beginOauthAuthorization(input: {
+    sessionToken: string;
+    clientId: string;
+    redirectUri: string;
+    codeChallenge: string | null;
+    codeChallengeMethod: string | null;
+    state: string | null;
+  }): Promise<{ code: string; redirectUri: string; state: string | null }> {
+    const user = await this.requireUser(input.sessionToken);
+    const client = await this.requireOauthClient(input.clientId);
+    const redirectUri = assertHttpsRedirect(input.redirectUri);
+    if (!client.redirectUris.includes(redirectUri)) {
+      throw new DomainError('REDIRECT_MISMATCH', 'The redirect URI is not registered');
+    }
+    if (!input.codeChallenge || input.codeChallengeMethod !== 'S256') {
+      throw new DomainError('PKCE_REQUIRED', 'PKCE is required');
+    }
+    const now = this.deps.now();
+    const code = this.deps.newToken();
+    await this.store.insertAuthorizationCode({
+      code,
+      clientId: client.clientId,
+      userId: user.id,
+      redirectUri,
+      codeChallenge: input.codeChallenge,
+      expiresAt: addMinutes(now, AUTH_CODE_MINUTES),
+      usedAt: null,
+      createdAt: now,
+    });
+    return { code, redirectUri, state: input.state };
+  }
+
+  async exchangeOauthCode(input: {
+    code: string;
+    clientId: string;
+    redirectUri: string;
+    codeVerifier: string;
+  }): Promise<{ accessToken: string; refreshToken: string; expiresIn: number; clientName: string }> {
+    const authorization = await this.store.findAuthorizationCode(input.code);
+    const redirectUri = assertHttpsRedirect(input.redirectUri);
+    if (
+      !authorization ||
+      authorization.usedAt ||
+      authorization.expiresAt <= this.deps.now() ||
+      authorization.clientId !== input.clientId ||
+      authorization.redirectUri !== redirectUri
+    ) {
+      throw new DomainError('AUTH_CODE_INVALID', 'The authorization code is no longer valid');
+    }
+    assertVerifier(input.codeVerifier);
+    const challenge = await pkceChallenge(input.codeVerifier);
+    if (!safeEqual(challenge, authorization.codeChallenge)) {
+      throw new DomainError('PKCE_MISMATCH', 'The PKCE verifier does not match');
+    }
+    const client = await this.requireOauthClient(authorization.clientId);
+    await this.store.markAuthorizationCodeUsed(authorization.code, this.deps.now());
+    const issued = await this.issueCompanionGrant(authorization.userId, client.clientName, client.clientId);
+    return { ...issued, clientName: client.clientName };
+  }
+
+  async refreshOauthToken(input: {
+    refreshToken: string;
+    clientId: string;
+  }): Promise<{ accessToken: string; refreshToken: string; expiresIn: number; clientName: string }> {
+    const current = await this.store.findOauthGrantByRefreshToken(input.refreshToken);
+    if (!current || current.revokedAt || current.clientId !== input.clientId) {
+      throw new DomainError('AUTH_CODE_INVALID', 'The refresh token is no longer valid');
+    }
+    await this.store.revokeOauthGrant(current.token, this.deps.now());
+    const issued = await this.issueCompanionGrant(current.userId, current.clientName, current.clientId);
+    return { ...issued, clientName: current.clientName };
+  }
+
+  async listCompanionTools(accessToken: string): Promise<McpToolDefinition[]> {
+    await this.requireCompanion(accessToken);
+    return mcpToolCatalog();
+  }
+
+  async callCompanionTool(accessToken: string, name: string, args: Record<string, unknown>): Promise<McpToolResult> {
+    const tool = findMcpTool(name);
+    if (!tool) throw new DomainError('NOT_FOUND', 'That MCP tool does not exist');
+    if (name === 'family_timeline') {
+      const entries = await this.readCompanionTimeline(accessToken, toolArg(args, 'from'), toolArg(args, 'to'));
+      return { text: `The family timeline has ${entries.length} commitments.`, data: { entries } };
+    }
+    if (name === 'schedule_conflicts') {
+      const conflicts = await this.readCompanionConflicts(accessToken, toolArg(args, 'from'), toolArg(args, 'to'));
+      return { text: `There are ${conflicts.length} schedule conflicts.`, data: { conflicts } };
+    }
+    if (name === 'child_checklist') {
+      const checklist = await this.readCompanionChecklist(accessToken, toolArg(args, 'checklistId'), toolArg(args, 'childId'));
+      return { text: `The checklist has ${checklist.items.length} items.`, data: checklist };
+    }
+    if (name === 'open_private_sessions') {
+      const slots = await this.listCompanionOpenSlots(accessToken);
+      return { text: `There are ${slots.length} open private sessions.`, data: { slots } };
+    }
+    if (name === 'organization_schedule') {
+      const schedule = await this.readCompanionSchedule(accessToken, toolArg(args, 'organizationId'));
+      return { text: `The group schedule has ${schedule.events.length} events.`, data: schedule };
+    }
+    if (name === 'book_private_session') {
+      const session = await this.bookCompanionSession(
+        accessToken,
+        toolArg(args, 'slotId'),
+        toolArg(args, 'childId'),
+        toolArg(args, 'driverName'),
+      );
+      return { text: `Booked the private session for ${session.booking?.childName ?? 'the child'}.`, data: session };
+    }
+    if (name === 'mark_checklist_item_packed') {
+      await this.packCompanionItem(accessToken, toolArg(args, 'itemId'), toolArg(args, 'childId'));
+      return { text: 'Marked the checklist item packed.', data: { packed: true } };
+    }
+    throw new DomainError('NOT_FOUND', 'That MCP tool does not exist');
   }
 
   async revokeCompanion(sessionToken: string, accessToken: string): Promise<void> {
@@ -777,6 +913,7 @@ export class AllCrewService {
     const grant = await this.store.findOauthGrant(accessToken);
     if (!grant) throw new DomainError('MCP_AUTH_REQUIRED', 'AI companion sign-in is required');
     if (grant.revokedAt) throw new DomainError('MCP_TOKEN_REVOKED', 'The AI companion token is revoked');
+    if (grant.expiresAt <= this.deps.now()) throw new DomainError('MCP_TOKEN_EXPIRED', 'The AI companion token is expired');
     const user = await this.store.findUserById(grant.userId);
     if (!user) throw new DomainError('MCP_AUTH_REQUIRED', 'AI companion sign-in is required');
     if (user.role === 'parent' && !(await this.parentHasPro(user))) {
@@ -796,6 +933,32 @@ export class AllCrewService {
       throw new DomainError('OTHER_FAMILY', 'That belongs to another family');
     }
     return child;
+  }
+
+  private async issueCompanionGrant(
+    userId: string,
+    clientName: string,
+    clientId: string | null,
+  ): Promise<{ accessToken: string; refreshToken: string; expiresIn: number }> {
+    const now = this.deps.now();
+    const grant: OauthGrantRecord = {
+      token: this.deps.newToken(),
+      refreshToken: this.deps.newToken(),
+      userId,
+      clientId,
+      clientName,
+      expiresAt: addMinutes(now, ACCESS_TOKEN_MINUTES),
+      revokedAt: null,
+      createdAt: now,
+    };
+    await this.store.insertOauthGrant(grant);
+    return { accessToken: grant.token, refreshToken: grant.refreshToken, expiresIn: ACCESS_TOKEN_MINUTES * 60 };
+  }
+
+  private async requireOauthClient(clientId: string): Promise<OauthClientRecord> {
+    const client = await this.store.findOauthClient(clientId);
+    if (!client) throw new DomainError('OAUTH_CLIENT_NOT_FOUND', 'The OAuth client is not registered');
+    return client;
   }
 
   private async asUser<T>(user: UserRecord, action: (token: string) => Promise<T>): Promise<T> {
@@ -946,5 +1109,24 @@ function normalizeEmail(email: string): string {
 
 function byStartThenName<T extends { startsAt: string; name: string }>(left: T, right: T): number {
   return left.startsAt.localeCompare(right.startsAt) || left.name.localeCompare(right.name);
+}
+
+function toolArg(args: Record<string, unknown>, key: string): string {
+  const value = args[key];
+  if (typeof value !== 'string' || value.trim() === '') throw new DomainError('VALIDATION', `${key} is required`);
+  return value;
+}
+
+function assertHttpsRedirect(value: string): string {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new DomainError('VALIDATION', 'Redirect URI must be an https URL');
+  }
+  if (url.protocol !== 'https:' || url.username || url.password || url.hash) {
+    throw new DomainError('VALIDATION', 'Redirect URI must be an https URL');
+  }
+  return url.toString();
 }
 

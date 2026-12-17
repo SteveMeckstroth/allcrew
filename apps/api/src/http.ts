@@ -1,5 +1,6 @@
 import { DomainError } from './domain/errors.ts';
 import type { AllCrewService } from './domain/service.ts';
+import { handleMcpRequest, isMcpPath } from './mcp-http.ts';
 import {
   isChecklistCategory,
   isEventKind,
@@ -14,6 +15,7 @@ export async function handleRequest(request: Request, service: AllCrewService): 
   const url = new URL(request.url);
   const path = url.pathname;
   const method = request.method.toUpperCase();
+  if (isMcpPath(path)) return handleMcpRequest(request, service);
   console.log(JSON.stringify({ service: 'allcrew-api', level: 'info', msg: 'request', method, path }));
 
   try {

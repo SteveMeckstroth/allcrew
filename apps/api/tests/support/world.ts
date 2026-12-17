@@ -40,6 +40,27 @@ export interface ChecklistState {
   items: { id: string; label: string }[];
 }
 
+export interface MarketplaceClient {
+  clientId: string;
+  redirectUri: string;
+  userName: string | null;
+  verifier: string;
+  code: string | null;
+  refreshToken: string | null;
+}
+
+export interface McpCall {
+  status: number;
+  headers: Headers;
+  body: unknown;
+}
+
+export interface McpToolListing {
+  name: string;
+  description: string;
+  annotations: { readOnlyHint: boolean; destructiveHint: boolean; idempotentHint: boolean };
+}
+
 export interface SlotState {
   id: string;
   organizationName: string;
@@ -68,6 +89,10 @@ export class AllCrewWorld extends World {
   companionConflicts: TimelineEntry[] | null = null;
   companionChecklist: { category: ChecklistCategory; items: { label: string; packed: boolean }[] } | null = null;
   openSlots: { date: string; start: string; end: string; roomName: string; coachName: string }[] | null = null;
+  marketplace = new Map<string, MarketplaceClient>();
+  mcpCall: McpCall | null = null;
+  mcpTools: McpToolListing[] | null = null;
+  previousAccessToken: string | null = null;
   lastError: DomainError | null = null;
   completedActions = 0;
 
@@ -100,6 +125,10 @@ export class AllCrewWorld extends World {
     this.companionConflicts = null;
     this.companionChecklist = null;
     this.openSlots = null;
+    this.marketplace = new Map();
+    this.mcpCall = null;
+    this.mcpTools = null;
+    this.previousAccessToken = null;
     this.lastError = null;
     this.completedActions = 0;
   }
@@ -107,6 +136,17 @@ export class AllCrewWorld extends World {
   setDate(date: string): void {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error(`Bad date ${date}`);
     this.clock = `${date}T12:00:00`;
+  }
+
+  setTime(value: string): void {
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(value)) throw new Error(`Bad time ${value}`);
+    this.clock = value;
+  }
+
+  marketplaceClient(name: string): MarketplaceClient {
+    const client = this.marketplace.get(name);
+    if (!client) throw new Error(`No marketplace client named ${name}`);
+    return client;
   }
 
   async succeed(action: () => Promise<void>): Promise<void> {

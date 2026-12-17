@@ -16,4 +16,7 @@ export const REFUSALS: Record<string, string> = {
   'that organization is not linked to this account': 'ORG_NOT_LINKED',
   "the family timeline belongs to a parent's own children": 'MCP_FAMILY_ONLY',
   'that AI companion is not supported': 'UNKNOWN_COMPANION',
+  'PKCE is required': 'PKCE_REQUIRED',
+  'the PKCE verifier does not match': 'PKCE_MISMATCH',
+  'the authorization code is no longer valid': 'AUTH_CODE_INVALID',
 };

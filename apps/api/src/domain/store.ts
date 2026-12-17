@@ -2,6 +2,8 @@ import type {
   AssignmentRecord,
   AuthSessionRecord,
   BookingRecord,
+  OauthAuthorizationCodeRecord,
+  OauthClientRecord,
   OauthGrantRecord,
   ChecklistCheckRecord,
   ChecklistItemRecord,
@@ -28,7 +30,15 @@ export interface Store {
 
   insertOauthGrant(grant: OauthGrantRecord): Promise<void>;
   findOauthGrant(token: string): Promise<OauthGrantRecord | null>;
+  findOauthGrantByRefreshToken(refreshToken: string): Promise<OauthGrantRecord | null>;
   revokeOauthGrant(token: string, revokedAt: string): Promise<void>;
+
+  insertOauthClient(client: OauthClientRecord): Promise<void>;
+  findOauthClient(clientId: string): Promise<OauthClientRecord | null>;
+
+  insertAuthorizationCode(code: OauthAuthorizationCodeRecord): Promise<void>;
+  findAuthorizationCode(code: string): Promise<OauthAuthorizationCodeRecord | null>;
+  markAuthorizationCodeUsed(code: string, usedAt: string): Promise<void>;
 
   insertOrganization(org: OrganizationRecord): Promise<void>;
   findOrganizationById(id: string): Promise<OrganizationRecord | null>;
