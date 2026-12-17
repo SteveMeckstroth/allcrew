@@ -19,6 +19,7 @@ export const tokens = {
     section: 22,
     button: 18,
     tab: 16,
+    caption: 16,
     line: 28,
   },
   space: {

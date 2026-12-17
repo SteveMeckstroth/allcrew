@@ -1,6 +1,7 @@
-import { Tabs } from 'expo-router';
+import { Redirect, Tabs } from 'expo-router';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { Text } from 'react-native';
+import { useAuth } from '@/src/context/AuthContext';
 import { tokens } from '@/src/theme/tokens';
 
 const tabs: { name: 'index' | 'events' | 'private' | 'family'; title: string; symbol: SymbolViewProps['name'] }[] = [
@@ -27,6 +28,10 @@ const tabs: { name: 'index' | 'events' | 'private' | 'family'; title: string; sy
 ];
 
 export default function TabLayout() {
+  const { ready, user } = useAuth();
+  if (!ready) return null;
+  if (!user) return <Redirect href="/sign-in" />;
+
   return (
     <Tabs
       screenOptions={{
