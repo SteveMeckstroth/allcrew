@@ -13,6 +13,7 @@ export type SlotStatus = 'open' | 'booked';
 export type ChecklistOwnerType = 'event' | 'subgroup';
 export type EntitlementSource = 'trial' | 'revenuecat';
 export type EntitlementStatus = 'active' | 'expired';
+export type InviteKind = 'family' | 'leader';
 
 function includes<T extends string>(values: readonly T[], value: string): value is T {
   return (values as readonly string[]).includes(value);
@@ -55,6 +56,10 @@ export interface AuthSessionRecord {
   token: string;
   userId: string;
   createdAt: string;
+  deviceId: string | null;
+  lastRefreshedAt: string;
+  refreshSeq: number;
+  revokedAt: string | null;
 }
 
 export interface OauthGrantRecord {
@@ -112,7 +117,9 @@ export interface MembershipRecord {
 
 export interface ChildRecord {
   id: string;
-  parentUserId: string;
+  /** First linked adult, or null while the child is roster-only. */
+  parentUserId: string | null;
+  createdBy: string;
   organizationId: string;
   name: string;
   birthDate: string;
@@ -121,10 +128,63 @@ export interface ChildRecord {
 
 export interface ChildView {
   id: string;
-  parentUserId: string;
+  parentUserId: string | null;
   organizationId: string;
   name: string;
   birthDate: string;
+}
+
+export interface ChildLinkRecord {
+  childId: string;
+  userId: string;
+  createdAt: string;
+}
+
+export interface InviteRecord {
+  id: string;
+  code: string;
+  kind: InviteKind;
+  organizationId: string;
+  childId: string | null;
+  createdBy: string;
+  redeemedBy: string | null;
+  redeemedAt: string | null;
+  createdAt: string;
+}
+
+export interface InviteView {
+  id: string;
+  code: string;
+  kind: InviteKind;
+  organizationId: string;
+  childId: string | null;
+  createdBy: string;
+  redeemedBy: string | null;
+  redeemedAt: string | null;
+}
+
+export interface DeviceView {
+  deviceId: string;
+  lastRefreshedAt: string;
+}
+
+export interface OrganizationAccess {
+  organizationId: string;
+  rosterCount: number;
+  leaderCount: number;
+  payingParentCount: number;
+  waivedCoachSeats: number;
+  waivedSeatPriceUsd: number;
+  rosterUnlocked: boolean;
+  setupWindowOpen: boolean;
+  setupWindowEndsOn: string;
+  sandboxChildCap: number;
+  sandboxLeaderCap: number;
+}
+
+export interface MemberOrganization extends OrganizationView {
+  roles: MembershipRole[];
+  access: OrganizationAccess;
 }
 
 export interface EventRecord {
@@ -353,5 +413,18 @@ export function toChildView(child: ChildRecord): ChildView {
     organizationId: child.organizationId,
     name: child.name,
     birthDate: child.birthDate,
+  };
+}
+
+export function toInviteView(invite: InviteRecord): InviteView {
+  return {
+    id: invite.id,
+    code: invite.code,
+    kind: invite.kind,
+    organizationId: invite.organizationId,
+    childId: invite.childId,
+    createdBy: invite.createdBy,
+    redeemedBy: invite.redeemedBy,
+    redeemedAt: invite.redeemedAt,
   };
 }

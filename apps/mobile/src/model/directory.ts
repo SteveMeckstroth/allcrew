@@ -3,155 +3,54 @@ import type {
   ChecklistView,
   ChildView,
   EventKind,
-  GroupSchedule,
+  MemberOrganization,
+  OrganizationAccess,
   OrganizationType,
-  OrganizationView,
-  PublicUser,
   Role,
   SubgroupKind,
   SubgroupView,
 } from '@/src/api/types';
 
-export interface MemberOrganization extends OrganizationView {
-  memberUserIds: string[];
-}
-
-export interface StoredSubgroup extends SubgroupView {
-  kindKnown: boolean;
-}
-
 export interface StoredChecklist extends ChecklistView {
   organizationId: string;
-  detailsKnown: boolean;
 }
 
 export interface Directory {
   organizations: MemberOrganization[];
+  roster: ChildView[];
   children: ChildView[];
-  subgroups: StoredSubgroup[];
+  subgroups: SubgroupView[];
   checklists: StoredChecklist[];
 }
 
 export const emptyDirectory: Directory = {
   organizations: [],
+  roster: [],
   children: [],
   subgroups: [],
   checklists: [],
 };
 
-export function orgsFor(directory: Directory, userId: string): MemberOrganization[] {
-  return directory.organizations.filter((org) => org.memberUserIds.includes(userId));
+export function leadsOrganization(org: MemberOrganization): boolean {
+  return org.roles.includes('leader');
 }
 
-export function childrenFor(directory: Directory, user: PublicUser, orgs: MemberOrganization[]): ChildView[] {
-  const ids = new Set(orgs.map((org) => org.id));
-  return directory.children
-    .filter((child) => ids.has(child.organizationId))
-    .filter((child) => user.role === 'coach' || child.parentUserId === user.id)
-    .sort((a, b) => a.name.localeCompare(b.name));
+export function parentInOrganization(org: MemberOrganization): boolean {
+  return org.roles.includes('parent');
 }
 
-export function subgroupsFor(directory: Directory, orgs: MemberOrganization[]): StoredSubgroup[] {
-  const ids = new Set(orgs.map((org) => org.id));
-  return directory.subgroups
-    .filter((subgroup) => ids.has(subgroup.organizationId))
-    .sort((a, b) => a.name.localeCompare(b.name));
-}
-
-export function checklistsFor(directory: Directory, orgs: MemberOrganization[]): StoredChecklist[] {
-  const ids = new Set(orgs.map((org) => org.id));
-  return directory.checklists
-    .filter((checklist) => ids.has(checklist.organizationId))
-    .sort((a, b) => a.title.localeCompare(b.title));
-}
-
-export function upsertOrg(directory: Directory, org: OrganizationView, userId: string): Directory {
-  const existing = directory.organizations.find((item) => item.id === org.id);
-  const memberUserIds = existing ? unique([...existing.memberUserIds, userId]) : [userId];
-  const next: MemberOrganization = { ...org, memberUserIds };
-  return {
-    ...directory,
-    organizations: existing
-      ? directory.organizations.map((item) => (item.id === org.id ? next : item))
-      : [...directory.organizations, next],
-  };
-}
-
-export function upsertChild(directory: Directory, child: ChildView): Directory {
-  const exists = directory.children.some((item) => item.id === child.id);
-  return {
-    ...directory,
-    children: exists ? directory.children.map((item) => (item.id === child.id ? child : item)) : [...directory.children, child],
-  };
-}
-
-export function upsertSubgroup(directory: Directory, subgroup: SubgroupView, kindKnown: boolean): Directory {
-  const existing = directory.subgroups.find((item) => item.id === subgroup.id);
-  const next: StoredSubgroup = {
-    ...subgroup,
-    kindKnown: kindKnown || existing?.kindKnown === true,
-    participants: subgroup.participants.length > 0 ? subgroup.participants : (existing?.participants ?? []),
-  };
-  return {
-    ...directory,
-    subgroups: existing
-      ? directory.subgroups.map((item) => (item.id === subgroup.id ? next : item))
-      : [...directory.subgroups, next],
-  };
-}
-
-export function rememberPracticeGroups(
-  directory: Directory,
-  organizationId: string,
-  practices: GroupSchedule['practices'],
-): Directory {
-  let next = directory;
-  for (const practice of practices) {
-    if (next.subgroups.some((item) => item.id === practice.subgroupId)) continue;
-    next = upsertSubgroup(
-      next,
-      {
-        id: practice.subgroupId,
-        organizationId,
-        name: practice.subgroupName,
-        kind: 'sub_group',
-        participants: [],
-      },
-      false,
-    );
+export function accessLabel(access: OrganizationAccess): string {
+  if (access.rosterUnlocked && access.waivedCoachSeats > 0) {
+    const seats = access.waivedCoachSeats === 1 ? '1 coach seat waived at $0' : `${access.waivedCoachSeats} coach seats waived at $0`;
+    return `Roster unlocked · ${seats} · ${access.payingParentCount} paying parents`;
   }
-  return next;
-}
-
-export function assignLocal(
-  directory: Directory,
-  subgroupId: string,
-  childId: string,
-  childName: string,
-  position: string,
-): Directory {
-  return {
-    ...directory,
-    subgroups: directory.subgroups.map((subgroup) => {
-      if (subgroup.id !== subgroupId) return subgroup;
-      const participants = [
-        ...subgroup.participants.filter((participant) => participant.childId !== childId),
-        { childId, childName, position },
-      ].sort((a, b) => a.childName.localeCompare(b.childName));
-      return { ...subgroup, participants };
-    }),
-  };
-}
-
-export function upsertChecklist(directory: Directory, checklist: StoredChecklist): Directory {
-  const existing = directory.checklists.find((item) => item.id === checklist.id);
-  const next = existing?.detailsKnown && !checklist.detailsKnown ? existing : checklist;
-  return {
-    ...directory,
-    checklists: existing
-      ? directory.checklists.map((item) => (item.id === checklist.id ? next : item))
-      : [...directory.checklists, next],
-  };
+  if (access.rosterUnlocked) {
+    return `Roster unlocked · ${access.payingParentCount} paying parents`;
+  }
+  if (access.setupWindowOpen) {
+    return `Setup window open through ${access.setupWindowEndsOn} · ${access.rosterCount} children · ${access.leaderCount} of ${access.sandboxLeaderCap} leaders`;
+  }
+  return `Free sandbox · ${access.rosterCount} of ${access.sandboxChildCap} children · ${access.leaderCount} of ${access.sandboxLeaderCap} leaders`;
 }
 
 export function isDirectory(value: unknown): value is Directory {
@@ -159,14 +58,12 @@ export function isDirectory(value: unknown): value is Directory {
   const directory = value as Directory;
   return (
     Array.isArray(directory.organizations) &&
+    Array.isArray(directory.roster) &&
     Array.isArray(directory.children) &&
     Array.isArray(directory.subgroups) &&
-    Array.isArray(directory.checklists)
+    Array.isArray(directory.checklists) &&
+    directory.organizations.every((org) => Array.isArray(org.roles) && !!org.access)
   );
-}
-
-function unique(values: string[]): string[] {
-  return [...new Set(values)];
 }
 
 export const ROLE_OPTIONS: { value: Role; label: string }[] = [
@@ -208,4 +105,12 @@ export function labelFor<T extends string>(options: readonly { value: T; label: 
 
 export function roleLabel(role: Role): string {
   return role === 'coach' ? 'Coach/Leader' : 'Parent';
+}
+
+export function membershipLabel(org: MemberOrganization): string {
+  const leader = leadsOrganization(org);
+  const parent = parentInOrganization(org);
+  if (leader && parent) return 'Leader and parent';
+  if (leader) return 'Leader';
+  return 'Parent';
 }

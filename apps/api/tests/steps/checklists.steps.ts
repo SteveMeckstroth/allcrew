@@ -74,7 +74,8 @@ Then(
   async function (this: AllCrewWorld, childName: string, completed: number, total: number, title: string) {
     const child = [...this.children.values()].find((candidate) => candidate.name === childName);
     if (!child) throw new Error(`No child named ${childName}`);
-    const progress = await this.service.getChecklistProgress(this.actor(child.parentName).token, this.checklist(title).id, child.id);
+    const viewer = child.parentName ? this.actor(child.parentName) : this.actor(this.org(child.organizationName).leaderName);
+    const progress = await this.service.getChecklistProgress(viewer.token, this.checklist(title).id, child.id);
     assert.equal(progress.completed, completed);
     assert.equal(progress.total, total);
   },
@@ -85,7 +86,8 @@ Then(
   async function (this: AllCrewWorld, itemLabel: string, childName: string, title: string) {
     const child = [...this.children.values()].find((candidate) => candidate.name === childName);
     if (!child) throw new Error(`No child named ${childName}`);
-    const progress = await this.service.getChecklistProgress(this.actor(child.parentName).token, this.checklist(title).id, child.id);
+    const viewer = child.parentName ? this.actor(child.parentName) : this.actor(this.org(child.organizationName).leaderName);
+    const progress = await this.service.getChecklistProgress(viewer.token, this.checklist(title).id, child.id);
     const item = progress.items.find((candidate) => candidate.label === itemLabel);
     assert.ok(item, `${itemLabel} is not on ${title}`);
     assert.equal(item.completed, false);

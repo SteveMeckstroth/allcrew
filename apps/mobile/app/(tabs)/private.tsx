@@ -7,6 +7,7 @@ import type { PrivateSessionView } from '@/src/api/types';
 import { useAuth } from '@/src/context/AuthContext';
 import { useCrew } from '@/src/context/CrewContext';
 import { useRefreshOnFocus } from '@/src/hooks/useRefreshOnFocus';
+import { leadsOrganization } from '@/src/model/directory';
 import { formatWhen, todayInput, validateRange } from '@/src/model/format';
 import { symbols } from '@/src/theme/symbols';
 import { tokens } from '@/src/theme/tokens';
@@ -20,7 +21,8 @@ export default function PrivateScreen() {
   const [busy, setBusy] = useState(false);
 
   if (!user) return null;
-  const parent = user.role === 'parent';
+  const leaderOrgs = crew.myOrgs.filter(leadsOrganization);
+  const canBook = crew.linkedChildren.length > 0;
   const rows = crew.myOrgs.flatMap((org) => (crew.sessions[org.id] ?? []).map((session) => ({ orgName: org.name, session })));
 
   async function run(action: () => Promise<void>): Promise<string | null> {
@@ -52,10 +54,13 @@ export default function PrivateScreen() {
           {upgrade ? <UpgradeLink label="Upgrade to AllCrew Pro" /> : null}
         </Banner>
       ) : null}
-      {parent && !crew.pro ? (
+      {canBook && !crew.pro && user.role === 'parent' ? (
         <Banner symbol={symbols.tag} title="AllCrew Pro required" body="Private sessions require AllCrew Pro. You can still see open times.">
           <UpgradeLink label="Start the free trial" />
         </Banner>
+      ) : null}
+      {canBook && !crew.pro && user.role === 'coach' ? (
+        <Banner symbol={symbols.tag} title="AllCrew Pro required" body="A linked coach books a private session with paid AllCrew Pro or a waived coach seat. A free trial does not unlock it." />
       ) : null}
       {rows.length === 0 ? (
         <InfoCard
@@ -69,19 +74,19 @@ export default function PrivateScreen() {
             key={session.id}
             orgName={orgName}
             session={session}
-            parent={parent}
+            parent={canBook}
             busy={busy}
-            children={crew.myChildren
+            children={crew.linkedChildren
               .filter((child) => child.organizationId === session.organizationId)
               .map((child) => ({ value: child.id, label: child.name }))}
             onBook={(childId, driverName) => run(() => crew.bookPrivateSession(session.id, childId, driverName).then(() => undefined))}
           />
         ))
       )}
-      {!parent ? (
+      {leaderOrgs.length > 0 || crew.myOrgs.length === 0 ? (
         <PostForm
           busy={busy}
-          orgs={crew.myOrgs.map((org) => ({ value: org.id, label: org.name }))}
+          orgs={leaderOrgs.map((org) => ({ value: org.id, label: org.name }))}
           onSubmit={(input) => run(() => crew.postPrivateSession(input))}
         />
       ) : null}

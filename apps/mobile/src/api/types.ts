@@ -1,4 +1,5 @@
 export type Role = 'coach' | 'parent';
+export type MembershipRole = 'leader' | 'parent';
 export type OrganizationType = 'dance_cheer_studio' | 'sports_team' | 'scout_troop' | 'club';
 export type EventKind = 'performance' | 'competition' | 'tournament' | 'campout' | 'council_event';
 export type SubgroupKind = 'routine' | 'patrol' | 'sub_group';
@@ -20,12 +21,42 @@ export interface OrganizationView {
   inviteCode: string;
 }
 
+export interface OrganizationAccess {
+  organizationId: string;
+  rosterCount: number;
+  leaderCount: number;
+  payingParentCount: number;
+  waivedCoachSeats: number;
+  waivedSeatPriceUsd: number;
+  rosterUnlocked: boolean;
+  setupWindowOpen: boolean;
+  setupWindowEndsOn: string;
+  sandboxChildCap: number;
+  sandboxLeaderCap: number;
+}
+
+export interface MemberOrganization extends OrganizationView {
+  roles: MembershipRole[];
+  access: OrganizationAccess;
+}
+
 export interface ChildView {
   id: string;
-  parentUserId: string;
+  parentUserId: string | null;
   organizationId: string;
   name: string;
   birthDate: string;
+}
+
+export interface InviteView {
+  id: string;
+  code: string;
+  kind: 'family' | 'leader';
+  organizationId: string;
+  childId: string | null;
+  createdBy: string;
+  redeemedBy: string | null;
+  redeemedAt: string | null;
 }
 
 export interface ScheduleEvent {

@@ -2,17 +2,19 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { allcrew, fetchHealth, type HealthSnapshot } from '@/src/api/allcrew';
 import { ApiError } from '@/src/api/errors';
 import type { PublicUser, Role } from '@/src/api/types';
-import { clearSession, loadSession, saveSession } from '@/src/storage/session';
+import { deviceId } from '@/src/storage/device';
+import { clearNotice, clearSession, loadNotice, loadSession, saveNotice, saveSession } from '@/src/storage/session';
 
 interface AuthContextValue {
   ready: boolean;
   token: string | null;
   user: PublicUser | null;
+  notice: string | null;
   health: HealthSnapshot;
   checkHealth: () => Promise<void>;
   signIn: (email: string, password: string) => Promise<void>;
   signUp: (input: { name: string; email: string; password: string; role: Role }) => Promise<void>;
-  signOut: () => Promise<void>;
+  signOut: (reason?: string) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -21,16 +23,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<PublicUser | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [health, setHealth] = useState<HealthSnapshot>({ status: 'checking', label: 'Checking API' });
 
   useEffect(() => {
     let cancelled = false;
-    void loadSession().then((session) => {
+    void Promise.all([loadSession(), loadNotice()]).then(([session, savedNotice]) => {
       if (cancelled) return;
       if (session) {
         setToken(session.token);
         setUser(session.user);
       }
+      setNotice(savedNotice);
       setReady(true);
     });
     return () => {
@@ -43,11 +47,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signIn = useCallback(async (email: string, password: string) => {
-    const session = await allcrew.login({ email: email.trim(), password });
+    const session = await allcrew.login({ email: email.trim(), password, deviceId: await deviceId() });
     if (!session.token || !session.user?.id) {
       throw new ApiError(500, 'INVALID_RESPONSE', 'Sign-in did not return a session.');
     }
     await saveSession({ token: session.token, user: session.user });
+    await clearNotice();
+    setNotice(null);
     setToken(session.token);
     setUser(session.user);
   }, []);
@@ -65,15 +71,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [signIn],
   );
 
-  const signOut = useCallback(async () => {
+  const signOut = useCallback(async (reason?: string) => {
     await clearSession();
+    if (reason) {
+      await saveNotice(reason);
+      setNotice(reason);
+    }
     setToken(null);
     setUser(null);
   }, []);
 
   const value = useMemo(
-    () => ({ ready, token, user, health, checkHealth, signIn, signUp, signOut }),
-    [ready, token, user, health, checkHealth, signIn, signUp, signOut],
+    () => ({ ready, token, user, notice, health, checkHealth, signIn, signUp, signOut }),
+    [ready, token, user, notice, health, checkHealth, signIn, signUp, signOut],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

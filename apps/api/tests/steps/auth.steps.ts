@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { Given, Then, When } from '@cucumber/cucumber';
 import { INVITE_CODE_PATTERN } from '../../src/domain/deps.ts';
 import { fromLabel, ORGANIZATION_LABELS } from '../support/labels.ts';
-import { ensureCoach, ensureParent, joinOrganization, leadOrganization, linkChild } from '../support/people.ts';
+import { ensureCoach, ensureLeader, ensureParent, joinOrganization, leadOrganization, linkChild } from '../support/people.ts';
 import { REFUSALS } from '../support/refusals.ts';
 import type { AllCrewWorld } from '../support/world.ts';
 
@@ -77,23 +77,32 @@ Given(
   },
 );
 
+async function createOrganization(world: AllCrewWorld, name: string, typeLabel: string, orgName: string): Promise<void> {
+  const actor = world.actor(name);
+  const organization = await world.service.createOrganization(actor.token, {
+    name: orgName,
+    type: fromLabel(ORGANIZATION_LABELS, typeLabel, 'organization type'),
+  });
+  world.orgs.set(orgName, {
+    id: organization.id,
+    name: organization.name,
+    type: organization.type,
+    inviteCode: organization.inviteCode,
+    leaderName: name,
+  });
+}
+
 When(
   '{string} creates a {string} organization named {string}',
   async function (this: AllCrewWorld, name: string, typeLabel: string, orgName: string) {
-    await this.succeed(async () => {
-      const actor = this.actor(name);
-      const organization = await this.service.createOrganization(actor.token, {
-        name: orgName,
-        type: fromLabel(ORGANIZATION_LABELS, typeLabel, 'organization type'),
-      });
-      this.orgs.set(orgName, {
-        id: organization.id,
-        name: organization.name,
-        type: organization.type,
-        inviteCode: organization.inviteCode,
-        leaderName: name,
-      });
-    });
+    await this.succeed(() => createOrganization(this, name, typeLabel, orgName));
+  },
+);
+
+When(
+  '{string} attempts to create a {string} organization named {string}',
+  async function (this: AllCrewWorld, name: string, typeLabel: string, orgName: string) {
+    await this.attempt(() => createOrganization(this, name, typeLabel, orgName));
   },
 );
 
@@ -150,13 +159,15 @@ Then('{string} has a 6-character invite code', function (this: AllCrewWorld, org
 });
 
 Then('{string} is a leader of {string}', async function (this: AllCrewWorld, name: string, orgName: string) {
-  const role = await this.service.getMembership(this.actor(name).token, this.org(orgName).id);
-  assert.equal(role, 'leader');
+  if (this.stepKind === 'Context') {
+    await this.succeed(() => ensureLeader(this, name, orgName));
+    return;
+  }
+  assert.equal(await this.service.hasMembershipRole(this.actor(name).token, this.org(orgName).id, 'leader'), true);
 });
 
 Then('{string} is a parent member of {string}', async function (this: AllCrewWorld, name: string, orgName: string) {
-  const role = await this.service.getMembership(this.actor(name).token, this.org(orgName).id);
-  assert.equal(role, 'parent');
+  assert.equal(await this.service.hasMembershipRole(this.actor(name).token, this.org(orgName).id, 'parent'), true);
 });
 
 Then(
@@ -171,11 +182,14 @@ Then(
 );
 
 Then('{string} was born on {string}', async function (this: AllCrewWorld, childName: string, birthDate: string) {
-  const matches = [...this.children.values()].filter((child) => child.name === childName);
+  const matches = [...new Map([...this.children.values()].map((child) => [child.id, child])).values()].filter(
+    (child) => child.name === childName,
+  );
   assert.equal(matches.length, 1);
   const match = matches[0];
   if (!match) throw new Error(`No child named ${childName}`);
-  const loaded = await this.service.getChild(this.actor(match.parentName).token, match.id);
+  const viewer = match.parentName ? this.actor(match.parentName) : this.actor(this.org(match.organizationName).leaderName);
+  const loaded = await this.service.getChild(viewer.token, match.id);
   assert.equal(loaded.birthDate, birthDate);
 });
 

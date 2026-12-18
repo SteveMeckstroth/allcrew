@@ -17,10 +17,11 @@ const KIND_LABEL: Record<TimelineEntry['kind'], string> = {
 
 export default function TimelineScreen() {
   const { user } = useAuth();
-  const { refreshing, refresh, refreshError, timeline, timelineBlock, pro } = useCrew();
+  const { refreshing, refresh, refreshError, timeline, timelineBlock, pro, linkedChildren, myOrgs } = useCrew();
   useRefreshOnFocus();
 
   if (!user) return null;
+  const seesFamily = user.role === 'parent' || linkedChildren.length > 0 || myOrgs.some((org) => org.roles.includes('parent'));
 
   return (
     <Screen
@@ -29,19 +30,19 @@ export default function TimelineScreen() {
       onRefresh={() => void refresh()}
     >
       {refreshError ? <Banner symbol={symbols.warning} title="Could not refresh" body={refreshError} /> : null}
-      {user.role === 'coach' ? (
+      {!seesFamily ? (
         <InfoCard
           symbol={symbols.calendar}
-          title="Timeline is for parents"
-          body="Coaches and leaders keep full access without AllCrew Pro. The family timeline lists a parent's children. Your events and practices are on the Events tab."
+          title="Timeline is for linked children"
+          body="The family timeline lists children linked to this account. Events and practices for organizations you lead are on the Events tab."
         />
       ) : null}
-      {user.role === 'parent' && timelineBlock ? (
+      {seesFamily && timelineBlock ? (
         <Banner symbol={symbols.tag} title="AllCrew Pro required" body={timelineBlock.message}>
-          <UpgradeLink label="Start the free trial" />
+          {user.role === 'parent' ? <UpgradeLink label="Start the free trial" /> : null}
         </Banner>
       ) : null}
-      {user.role === 'parent' && !timelineBlock && timeline.length === 0 ? (
+      {seesFamily && !timelineBlock && timeline.length === 0 ? (
         <InfoCard
           symbol={symbols.calendar}
           title="Nothing scheduled yet"

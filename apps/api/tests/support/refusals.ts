@@ -19,4 +19,12 @@ export const REFUSALS: Record<string, string> = {
   'PKCE is required': 'PKCE_REQUIRED',
   'the PKCE verifier does not match': 'PKCE_MISMATCH',
   'the authorization code is no longer valid': 'AUTH_CODE_INVALID',
+  'only a coach or leader adds children to the roster': 'ROSTER_LEADERS_ONLY',
+  'the invite code has already been redeemed': 'INVITE_REDEEMED',
+  'a child can have 4 linked adults': 'CHILD_ADULT_LIMIT',
+  'the session was revoked': 'SESSION_REVOKED',
+  'the free coach sandbox allows 5 children': 'SANDBOX_CHILD_LIMIT',
+  'the free coach sandbox allows 2 coaches': 'SANDBOX_COACH_LIMIT',
+  'the free coach sandbox allows 1 organization': 'SANDBOX_ORGANIZATION_LIMIT',
+  'the organization has no open coach seat': 'NO_OPEN_COACH_SEAT',
 };

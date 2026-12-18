@@ -1,36 +1,24 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { allcrew } from '@/src/api/allcrew';
-import { ApiError, explain, shouldSignOut } from '@/src/api/errors';
+import { ApiError, explain, revokedSessionMessage, shouldSignOut } from '@/src/api/errors';
 import type {
   ChecklistCategory,
   ChecklistOwnerType,
   ChecklistProgress,
+  ChildView,
   EventKind,
   GroupSchedule,
+  InviteView,
+  MemberOrganization,
   OrganizationType,
   OrganizationView,
   PrivateSessionView,
   SubgroupKind,
+  SubgroupView,
   TimelineEntry,
 } from '@/src/api/types';
 import { useAuth } from '@/src/context/AuthContext';
-import {
-  assignLocal,
-  checklistsFor,
-  childrenFor,
-  emptyDirectory,
-  orgsFor,
-  rememberPracticeGroups,
-  subgroupsFor,
-  upsertChecklist,
-  upsertChild,
-  upsertOrg,
-  upsertSubgroup,
-  type Directory,
-  type MemberOrganization,
-  type StoredChecklist,
-  type StoredSubgroup,
-} from '@/src/model/directory';
+import { emptyDirectory, type Directory, type StoredChecklist } from '@/src/model/directory';
 import { loadCrew, saveCrew, withProgress, type ProgressMap, type TimelineBlock } from '@/src/storage/crew';
 
 interface CrewContextValue {
@@ -44,13 +32,16 @@ interface CrewContextValue {
   sessions: Record<string, PrivateSessionView[]>;
   progress: ProgressMap;
   myOrgs: MemberOrganization[];
-  myChildren: ReturnType<typeof childrenFor>;
-  mySubgroups: StoredSubgroup[];
+  roster: ChildView[];
+  linkedChildren: ChildView[];
+  mySubgroups: SubgroupView[];
   myChecklists: StoredChecklist[];
   refresh: () => Promise<void>;
   createOrganization: (input: { name: string; type: OrganizationType }) => Promise<OrganizationView>;
-  joinOrganization: (inviteCode: string) => Promise<OrganizationView>;
-  linkChild: (input: { organizationId: string; name: string; birthDate: string }) => Promise<void>;
+  redeemInvite: (code: string) => Promise<void>;
+  addRosterChild: (input: { organizationId: string; name: string; birthDate: string }) => Promise<void>;
+  createFamilyInvite: (organizationId: string, childId: string) => Promise<InviteView>;
+  createLeaderInvite: (organizationId: string) => Promise<InviteView>;
   scheduleEvent: (input: {
     organizationId: string;
     name: string;
@@ -77,7 +68,6 @@ interface CrewContextValue {
     title: string;
     items: string[];
   }) => Promise<void>;
-  openChecklist: (checklistId: string, childId: string) => Promise<void>;
   toggleChecklistItem: (checklistId: string, itemId: string, childId: string, completed: boolean) => Promise<void>;
   postPrivateSession: (input: {
     organizationId: string;
@@ -166,16 +156,23 @@ export function CrewProvider({ children }: { children: ReactNode }) {
     persist();
   }, [persist]);
 
+  const failSession = useCallback(
+    async (error: unknown) => {
+      await signOut(revokedSessionMessage(error));
+    },
+    [signOut],
+  );
+
   const guard = useCallback(
     async <T,>(action: () => Promise<T>): Promise<T> => {
       try {
         return await action();
       } catch (error) {
-        if (shouldSignOut(error)) await signOut();
+        if (shouldSignOut(error)) await failSession(error);
         throw error;
       }
     },
-    [signOut],
+    [failSession],
   );
 
   const requireSession = useCallback(() => {
@@ -195,81 +192,79 @@ export function CrewProvider({ children }: { children: ReactNode }) {
         if (generation.current === gen) setPro(entitlement.active);
       } catch (error) {
         if (shouldSignOut(error)) {
-          await signOut();
+          await failSession(error);
           return;
         }
         problems.push(explain(error));
       }
 
-      const mine = orgsFor(directoryRef.current, user.id);
-      const loadedSchedules: { id: string; schedule: GroupSchedule }[] = [];
-      const loadedSessions: { id: string; sessions: PrivateSessionView[] }[] = [];
-      await Promise.all(
-        mine.map(async (org) => {
-          try {
-            const [schedule, sessionList] = await Promise.all([
-              allcrew.schedule(activeToken, org.id),
-              allcrew.privateSessions(activeToken, org.id),
-            ]);
-            loadedSchedules.push({ id: org.id, schedule });
-            loadedSessions.push({ id: org.id, sessions: sessionList.sessions });
-          } catch (error) {
-            if (shouldSignOut(error)) throw error;
-            problems.push(explain(error));
-          }
-        }),
-      );
-
+      const { organizations } = await allcrew.listOrganizations(activeToken);
+      const { children: linked } = await allcrew.listChildren(activeToken);
       if (generation.current !== gen || tokenRef.current !== activeToken) return;
 
-      if (loadedSchedules.length > 0) {
-        setSchedules((prev) => {
-          const next = { ...prev };
-          for (const item of loadedSchedules) next[item.id] = item.schedule;
-          return next;
-        });
-        let nextDirectory = directoryRef.current;
-        for (const item of loadedSchedules) {
-          nextDirectory = rememberPracticeGroups(nextDirectory, item.id, item.schedule.practices);
-        }
-        commitDirectory(nextDirectory);
-      }
-      if (loadedSessions.length > 0) {
-        setSessions((prev) => {
-          const next = { ...prev };
-          for (const item of loadedSessions) next[item.id] = item.sessions;
-          return next;
-        });
-      }
+      const rosterLists = await Promise.all(organizations.map((org) => allcrew.listRoster(activeToken, org.id)));
+      const subgroupLists = await Promise.all(organizations.map((org) => allcrew.listSubgroups(activeToken, org.id)));
+      const eventLists = await Promise.all(organizations.map((org) => allcrew.listEvents(activeToken, org.id)));
+      const practiceLists = await Promise.all(organizations.map((org) => allcrew.schedule(activeToken, org.id)));
+      const sessionLists = await Promise.all(organizations.map((org) => allcrew.privateSessions(activeToken, org.id)));
+      if (generation.current !== gen || tokenRef.current !== activeToken) return;
 
-      const orgIds = new Set(orgsFor(directoryRef.current, user.id).map((org) => org.id));
-      const pairs: { checklistId: string; childId: string }[] = [];
-      for (const checklist of directoryRef.current.checklists) {
-        if (!orgIds.has(checklist.organizationId)) continue;
-        for (const child of directoryRef.current.children) {
-          if (child.organizationId !== checklist.organizationId) continue;
-          if (user.role === 'parent' && child.parentUserId !== user.id) continue;
-          pairs.push({ checklistId: checklist.id, childId: child.id });
+      const roster = rosterLists.flatMap((list) => list.children);
+      const subgroups = subgroupLists.flatMap((list) => list.subgroups);
+      const nextSchedules: Record<string, GroupSchedule> = {};
+      organizations.forEach((org, index) => {
+        nextSchedules[org.id] = {
+          organizationId: org.id,
+          events: eventLists[index]?.events ?? [],
+          practices: practiceLists[index]?.practices ?? [],
+        };
+      });
+
+      const checklistJobs: Promise<StoredChecklist[]>[] = [];
+      organizations.forEach((org, index) => {
+        for (const event of eventLists[index]?.events ?? []) {
+          checklistJobs.push(
+            allcrew.listEventChecklists(activeToken, event.id).then((result) =>
+              result.checklists.map((checklist) => ({ ...checklist, organizationId: org.id })),
+            ),
+          );
         }
+      });
+      for (const subgroup of subgroups) {
+        checklistJobs.push(
+          allcrew.listSubgroupChecklists(activeToken, subgroup.id).then((result) =>
+            result.checklists.map((checklist) => ({ ...checklist, organizationId: subgroup.organizationId })),
+          ),
+        );
       }
-      const loadedProgress: ChecklistProgress[] = [];
-      await Promise.all(
-        pairs.map(async (pair) => {
-          try {
-            loadedProgress.push(await allcrew.checklistProgress(activeToken, pair.checklistId, pair.childId));
-          } catch (error) {
-            if (shouldSignOut(error)) throw error;
-          }
-        }),
+      const checklists = (await Promise.all(checklistJobs)).flat();
+      const progressLists = await Promise.all(
+        checklists.map((checklist) => allcrew.listChecklistChildren(activeToken, checklist.id)),
       );
       if (generation.current !== gen || tokenRef.current !== activeToken) return;
-      if (loadedProgress.length > 0) {
-        let next = progressRef.current;
-        for (const item of loadedProgress) next = withProgress(next, item);
-        commitProgress(next);
-      }
 
-      if (user.role === 'parent') {
+      let nextProgress: ProgressMap = {};
+      progressLists.forEach((list, index) => {
+        const checklist = checklists[index];
+        if (!checklist) return;
+        for (const item of list.progress) nextProgress = withProgress(nextProgress, item);
+      });
+
+      commitDirectory({
+        organizations,
+        roster,
+        children: linked,
+        subgroups,
+        checklists,
+      });
+      setSchedules(nextSchedules);
+      setSessions(
+        Object.fromEntries(organizations.map((org, index) => [org.id, sessionLists[index]?.sessions ?? []])),
+      );
+      commitProgress(nextProgress);
+
+      const seesFamily = user.role === 'parent' || linked.length > 0 || organizations.some((org) => org.roles.includes('parent'));
+      if (seesFamily) {
         try {
           const result = await allcrew.timeline(activeToken);
           if (generation.current !== gen) return;
@@ -291,49 +286,64 @@ export function CrewProvider({ children }: { children: ReactNode }) {
 
       setRefreshError(problems[0] ?? null);
     } catch (error) {
-      if (shouldSignOut(error)) await signOut();
+      if (shouldSignOut(error)) await failSession(error);
       else if (generation.current === gen) setRefreshError(explain(error));
     } finally {
       if (generation.current === gen) setRefreshing(false);
     }
-  }, [commitDirectory, commitProgress, signOut, token, user]);
+  }, [commitDirectory, commitProgress, failSession, token, user]);
 
   const createOrganization = useCallback(
     async (input: { name: string; type: OrganizationType }) => {
       const session = requireSession();
       return guard(async () => {
         const { organization } = await allcrew.createOrganization(session.token, input);
-        commitDirectory(upsertOrg(directoryRef.current, organization, session.user.id));
         await refresh();
         return organization;
       });
     },
-    [commitDirectory, guard, refresh, requireSession],
+    [guard, refresh, requireSession],
   );
 
-  const joinOrganization = useCallback(
-    async (inviteCode: string) => {
+  const redeemInvite = useCallback(
+    async (code: string) => {
       const session = requireSession();
-      return guard(async () => {
-        const { organization } = await allcrew.joinOrganization(session.token, inviteCode.trim().toUpperCase());
-        commitDirectory(upsertOrg(directoryRef.current, organization, session.user.id));
+      await guard(async () => {
+        await allcrew.redeemInvite(session.token, code.trim().toUpperCase());
         await refresh();
-        return organization;
       });
     },
-    [commitDirectory, guard, refresh, requireSession],
+    [guard, refresh, requireSession],
   );
 
-  const linkChild = useCallback(
+  const addRosterChild = useCallback(
     async (input: { organizationId: string; name: string; birthDate: string }) => {
       const session = requireSession();
       await guard(async () => {
-        const { child } = await allcrew.linkChild(session.token, input);
-        commitDirectory(upsertChild(directoryRef.current, child));
+        await allcrew.addRosterChild(session.token, input.organizationId, {
+          name: input.name,
+          birthDate: input.birthDate,
+        });
         await refresh();
       });
     },
-    [commitDirectory, guard, refresh, requireSession],
+    [guard, refresh, requireSession],
+  );
+
+  const createFamilyInvite = useCallback(
+    async (organizationId: string, childId: string) => {
+      const session = requireSession();
+      return guard(() => allcrew.createFamilyInvite(session.token, organizationId, childId).then((result) => result.invite));
+    },
+    [guard, requireSession],
+  );
+
+  const createLeaderInvite = useCallback(
+    async (organizationId: string) => {
+      const session = requireSession();
+      return guard(() => allcrew.createLeaderInvite(session.token, organizationId).then((result) => result.invite));
+    },
+    [guard, requireSession],
   );
 
   const scheduleEvent = useCallback(
@@ -359,12 +369,11 @@ export function CrewProvider({ children }: { children: ReactNode }) {
     async (input: { organizationId: string; name: string; kind: SubgroupKind }) => {
       const session = requireSession();
       await guard(async () => {
-        const { subgroup } = await allcrew.createSubgroup(session.token, input);
-        commitDirectory(upsertSubgroup(directoryRef.current, subgroup, true));
+        await allcrew.createSubgroup(session.token, input);
         await refresh();
       });
     },
-    [commitDirectory, guard, refresh, requireSession],
+    [guard, refresh, requireSession],
   );
 
   const assignChild = useCallback(
@@ -372,12 +381,10 @@ export function CrewProvider({ children }: { children: ReactNode }) {
       const session = requireSession();
       await guard(async () => {
         await allcrew.assignParticipant(session.token, input.subgroupId, input.childId.trim(), input.position.trim());
-        const known = directoryRef.current.children.find((child) => child.id === input.childId.trim());
-        const childName = known?.name ?? `Child ${input.childId.trim().slice(0, 8)}`;
-        commitDirectory(assignLocal(directoryRef.current, input.subgroupId, input.childId.trim(), childName, input.position.trim()));
+        await refresh();
       });
     },
-    [commitDirectory, guard, requireSession],
+    [guard, refresh, requireSession],
   );
 
   const schedulePractice = useCallback(
@@ -402,47 +409,11 @@ export function CrewProvider({ children }: { children: ReactNode }) {
     }) => {
       const session = requireSession();
       await guard(async () => {
-        const { checklist } = await allcrew.addChecklist(session.token, input);
-        commitDirectory(
-          upsertChecklist(directoryRef.current, {
-            ...checklist,
-            organizationId: input.organizationId,
-            detailsKnown: true,
-          }),
-        );
+        await allcrew.addChecklist(session.token, input);
         await refresh();
       });
     },
-    [commitDirectory, guard, refresh, requireSession],
-  );
-
-  const openChecklist = useCallback(
-    async (checklistId: string, childId: string) => {
-      const session = requireSession();
-      await guard(async () => {
-        const child = directoryRef.current.children.find((item) => item.id === childId);
-        if (!child) throw new ApiError(400, 'VALIDATION', 'Add your child on the Family tab before opening a checklist.');
-        const progressResult = await allcrew.checklistProgress(session.token, checklistId.trim(), childId);
-        const existing = directoryRef.current.checklists.find((item) => item.id === progressResult.checklistId);
-        if (!existing?.detailsKnown) {
-          commitDirectory(
-            upsertChecklist(directoryRef.current, {
-              id: progressResult.checklistId,
-              ownerType: 'event',
-              ownerId: '',
-              ownerName: '',
-              category: 'packing',
-              title: 'Checklist',
-              items: progressResult.items.map((item, index) => ({ id: item.id, label: item.label, sortOrder: index })),
-              organizationId: child.organizationId,
-              detailsKnown: false,
-            }),
-          );
-        }
-        commitProgress(withProgress(progressRef.current, progressResult));
-      });
-    },
-    [commitDirectory, commitProgress, guard, requireSession],
+    [guard, refresh, requireSession],
   );
 
   const toggleChecklistItem = useCallback(
@@ -467,11 +438,11 @@ export function CrewProvider({ children }: { children: ReactNode }) {
         commitProgress(withProgress(progressRef.current, progressResult));
       } catch (error) {
         commitProgress(previous);
-        if (shouldSignOut(error)) await signOut();
+        if (shouldSignOut(error)) await failSession(error);
         throw error;
       }
     },
-    [commitProgress, requireSession, signOut],
+    [commitProgress, failSession, requireSession],
   );
 
   const postPrivateSession = useCallback(
@@ -507,11 +478,6 @@ export function CrewProvider({ children }: { children: ReactNode }) {
     });
   }, [guard, refresh, requireSession]);
 
-  const myOrgs = user ? orgsFor(directory, user.id) : [];
-  const myChildren = user ? childrenFor(directory, user, myOrgs) : [];
-  const mySubgroups = subgroupsFor(directory, myOrgs);
-  const myChecklists = checklistsFor(directory, myOrgs);
-
   const value = useMemo<CrewContextValue>(
     () => ({
       ready,
@@ -523,20 +489,22 @@ export function CrewProvider({ children }: { children: ReactNode }) {
       schedules,
       sessions,
       progress,
-      myOrgs,
-      myChildren,
-      mySubgroups,
-      myChecklists,
+      myOrgs: directory.organizations,
+      roster: directory.roster,
+      linkedChildren: directory.children,
+      mySubgroups: directory.subgroups,
+      myChecklists: directory.checklists,
       refresh,
       createOrganization,
-      joinOrganization,
-      linkChild,
+      redeemInvite,
+      addRosterChild,
+      createFamilyInvite,
+      createLeaderInvite,
       scheduleEvent,
       createSubgroup,
       assignChild,
       schedulePractice,
       addChecklist,
-      openChecklist,
       toggleChecklistItem,
       postPrivateSession,
       bookPrivateSession,
@@ -552,20 +520,18 @@ export function CrewProvider({ children }: { children: ReactNode }) {
       schedules,
       sessions,
       progress,
-      myOrgs,
-      myChildren,
-      mySubgroups,
-      myChecklists,
+      directory,
       refresh,
       createOrganization,
-      joinOrganization,
-      linkChild,
+      redeemInvite,
+      addRosterChild,
+      createFamilyInvite,
+      createLeaderInvite,
       scheduleEvent,
       createSubgroup,
       assignChild,
       schedulePractice,
       addChecklist,
-      openChecklist,
       toggleChecklistItem,
       postPrivateSession,
       bookPrivateSession,

@@ -13,6 +13,14 @@ const LEADS: Record<string, string> = {
   NOT_A_PARENT: 'Parents only.',
   NOT_A_COACH: 'Coaches only.',
   FORBIDDEN: 'Not allowed.',
+  ROSTER_LEADERS_ONLY: 'Leaders only.',
+  INVITE_REDEEMED: 'Invite already used.',
+  CHILD_ADULT_LIMIT: 'Adult limit.',
+  SESSION_REVOKED: 'Signed out on this device.',
+  SANDBOX_CHILD_LIMIT: 'Sandbox limit.',
+  SANDBOX_COACH_LIMIT: 'Sandbox limit.',
+  SANDBOX_ORGANIZATION_LIMIT: 'Sandbox limit.',
+  NO_OPEN_COACH_SEAT: 'No open coach seat.',
 };
 
 const UPGRADE_CODES = new Set([
@@ -48,5 +56,10 @@ export function isUpgradeError(error: unknown): boolean {
 }
 
 export function shouldSignOut(error: unknown): boolean {
-  return error instanceof ApiError && error.code === 'AUTH_REQUIRED';
+  return error instanceof ApiError && (error.code === 'AUTH_REQUIRED' || error.code === 'SESSION_REVOKED');
+}
+
+export function revokedSessionMessage(error: unknown): string | undefined {
+  if (!(error instanceof ApiError) || error.code !== 'SESSION_REVOKED') return undefined;
+  return 'This device was signed out. AllCrew keeps 2 active devices, and a newer sign-in replaced this one. Sign in again to continue on this device.';
 }
