@@ -8,6 +8,7 @@ import type {
   ChecklistItemRecord,
   ChecklistOwnerType,
   ChecklistRecord,
+  ChildLinkRecord,
   ChildRecord,
   EntitlementRecord,
   EntitlementSource,
@@ -17,6 +18,8 @@ import type {
   OauthGrantRecord,
   EventKind,
   EventRecord,
+  InviteKind,
+  InviteRecord,
   MembershipRecord,
   MembershipRole,
   OrganizationRecord,
@@ -47,6 +50,10 @@ interface SessionRow {
   token: string;
   user_id: string;
   created_at: string;
+  device_id: string | null;
+  last_refreshed_at: string | null;
+  refresh_seq: number;
+  revoked_at: string | null;
 }
 
 interface OrganizationRow {
@@ -71,6 +78,26 @@ interface ChildRow {
   organization_id: string;
   name: string;
   birth_date: string;
+  created_at: string;
+  created_by: string | null;
+  has_parent_link: number;
+}
+
+interface ChildLinkRow {
+  child_id: string;
+  user_id: string;
+  created_at: string;
+}
+
+interface InviteRow {
+  id: string;
+  code: string;
+  kind: InviteKind;
+  organization_id: string;
+  child_id: string | null;
+  created_by: string;
+  redeemed_by: string | null;
+  redeemed_at: string | null;
   created_at: string;
 }
 
@@ -239,16 +266,42 @@ export class D1Store implements Store {
   }
 
   async insertAuthSession(session: AuthSessionRecord): Promise<void> {
-    await this.run('INSERT INTO auth_sessions (token, user_id, created_at) VALUES (?, ?, ?)', [
-      session.token,
-      session.userId,
-      session.createdAt,
-    ]);
+    await this.run(
+      `INSERT INTO auth_sessions (
+         token, user_id, created_at, device_id, last_refreshed_at, refresh_seq, revoked_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [
+        session.token,
+        session.userId,
+        session.createdAt,
+        session.deviceId,
+        session.lastRefreshedAt,
+        session.refreshSeq,
+        session.revokedAt,
+      ],
+    );
   }
 
   async findAuthSession(token: string): Promise<AuthSessionRecord | null> {
     const row = await this.first<SessionRow>('SELECT * FROM auth_sessions WHERE token = ?', [token]);
-    return row ? { token: row.token, userId: row.user_id, createdAt: row.created_at } : null;
+    return row ? mapSession(row) : null;
+  }
+
+  async listAuthSessionsForUser(userId: string): Promise<AuthSessionRecord[]> {
+    const rows = await this.all<SessionRow>('SELECT * FROM auth_sessions WHERE user_id = ?', [userId]);
+    return rows.map(mapSession);
+  }
+
+  async revokeAuthSession(token: string, revokedAt: string): Promise<void> {
+    await this.run('UPDATE auth_sessions SET revoked_at = ? WHERE token = ? AND revoked_at IS NULL', [revokedAt, token]);
+  }
+
+  async nextRefreshSeq(userId: string): Promise<number> {
+    const row = await this.first<{ seq: number | null }>(
+      'SELECT MAX(refresh_seq) AS seq FROM auth_sessions WHERE user_id = ?',
+      [userId],
+    );
+    return Number(row?.seq ?? 0) + 1;
   }
 
   async insertOauthGrant(grant: OauthGrantRecord): Promise<void> {
@@ -352,6 +405,11 @@ export class D1Store implements Store {
     return row ? mapOrganization(row) : null;
   }
 
+  async listOrganizationsCreatedBy(userId: string): Promise<OrganizationRecord[]> {
+    const rows = await this.all<OrganizationRow>('SELECT * FROM organizations WHERE created_by = ?', [userId]);
+    return rows.map(mapOrganization);
+  }
+
   async insertMembership(membership: MembershipRecord): Promise<void> {
     await this.run(
       `INSERT INTO memberships (organization_id, user_id, role, created_at) VALUES (?, ?, ?, ?)`,
@@ -361,8 +419,23 @@ export class D1Store implements Store {
 
   async findMembership(organizationId: string, userId: string): Promise<MembershipRecord | null> {
     const row = await this.first<MembershipRow>(
-      'SELECT * FROM memberships WHERE organization_id = ? AND user_id = ?',
+      `SELECT * FROM memberships
+       WHERE organization_id = ? AND user_id = ?
+       ORDER BY CASE role WHEN 'leader' THEN 0 ELSE 1 END
+       LIMIT 1`,
       [organizationId, userId],
+    );
+    return row ? mapMembership(row) : null;
+  }
+
+  async findMembershipRole(
+    organizationId: string,
+    userId: string,
+    role: MembershipRole,
+  ): Promise<MembershipRecord | null> {
+    const row = await this.first<MembershipRow>(
+      'SELECT * FROM memberships WHERE organization_id = ? AND user_id = ? AND role = ?',
+      [organizationId, userId, role],
     );
     return row ? mapMembership(row) : null;
   }
@@ -372,11 +445,27 @@ export class D1Store implements Store {
     return rows.map(mapMembership);
   }
 
+  async listMembershipsForOrganization(organizationId: string): Promise<MembershipRecord[]> {
+    const rows = await this.all<MembershipRow>('SELECT * FROM memberships WHERE organization_id = ?', [organizationId]);
+    return rows.map(mapMembership);
+  }
+
   async insertChild(child: ChildRecord): Promise<void> {
+    const linked = child.parentUserId !== null;
     await this.run(
-      `INSERT INTO children (id, parent_user_id, organization_id, name, birth_date, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [child.id, child.parentUserId, child.organizationId, child.name, child.birthDate, child.createdAt],
+      `INSERT INTO children (
+         id, parent_user_id, organization_id, name, birth_date, created_at, created_by, has_parent_link
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        child.id,
+        child.parentUserId ?? child.createdBy,
+        child.organizationId,
+        child.name,
+        child.birthDate,
+        child.createdAt,
+        child.createdBy,
+        bit(linked),
+      ],
     );
   }
 
@@ -386,8 +475,84 @@ export class D1Store implements Store {
   }
 
   async listChildrenForParent(parentUserId: string): Promise<ChildRecord[]> {
-    const rows = await this.all<ChildRow>('SELECT * FROM children WHERE parent_user_id = ?', [parentUserId]);
+    const rows = await this.all<ChildRow>(
+      `SELECT children.* FROM children
+       INNER JOIN child_links ON child_links.child_id = children.id
+       WHERE child_links.user_id = ?`,
+      [parentUserId],
+    );
     return rows.map(mapChild);
+  }
+
+  async listChildrenForOrganization(organizationId: string): Promise<ChildRecord[]> {
+    const rows = await this.all<ChildRow>('SELECT * FROM children WHERE organization_id = ? ORDER BY name', [organizationId]);
+    return rows.map(mapChild);
+  }
+
+  async markChildLinked(childId: string, userId: string): Promise<void> {
+    await this.run(
+      'UPDATE children SET parent_user_id = ?, has_parent_link = 1 WHERE id = ? AND has_parent_link = 0',
+      [userId, childId],
+    );
+  }
+
+  async insertChildLink(link: ChildLinkRecord): Promise<void> {
+    await this.run('INSERT INTO child_links (child_id, user_id, created_at) VALUES (?, ?, ?)', [
+      link.childId,
+      link.userId,
+      link.createdAt,
+    ]);
+  }
+
+  async findChildLink(childId: string, userId: string): Promise<ChildLinkRecord | null> {
+    const row = await this.first<ChildLinkRow>('SELECT * FROM child_links WHERE child_id = ? AND user_id = ?', [childId, userId]);
+    return row ? mapChildLink(row) : null;
+  }
+
+  async listChildLinksForChild(childId: string): Promise<ChildLinkRecord[]> {
+    const rows = await this.all<ChildLinkRow>('SELECT * FROM child_links WHERE child_id = ? ORDER BY created_at', [childId]);
+    return rows.map(mapChildLink);
+  }
+
+  async listChildLinksForUser(userId: string): Promise<ChildLinkRecord[]> {
+    const rows = await this.all<ChildLinkRow>('SELECT * FROM child_links WHERE user_id = ?', [userId]);
+    return rows.map(mapChildLink);
+  }
+
+  async insertInvite(invite: InviteRecord): Promise<void> {
+    await this.run(
+      `INSERT INTO invites (
+         id, code, kind, organization_id, child_id, created_by, redeemed_by, redeemed_at, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        invite.id,
+        invite.code,
+        invite.kind,
+        invite.organizationId,
+        invite.childId,
+        invite.createdBy,
+        invite.redeemedBy,
+        invite.redeemedAt,
+        invite.createdAt,
+      ],
+    );
+  }
+
+  async findInviteByCode(code: string): Promise<InviteRecord | null> {
+    const row = await this.first<InviteRow>('SELECT * FROM invites WHERE code = ?', [code]);
+    return row ? mapInvite(row) : null;
+  }
+
+  async findInviteById(id: string): Promise<InviteRecord | null> {
+    const row = await this.first<InviteRow>('SELECT * FROM invites WHERE id = ?', [id]);
+    return row ? mapInvite(row) : null;
+  }
+
+  async markInviteRedeemed(id: string, userId: string, redeemedAt: string): Promise<void> {
+    await this.run(
+      'UPDATE invites SET redeemed_by = ?, redeemed_at = ? WHERE id = ? AND redeemed_by IS NULL',
+      [userId, redeemedAt, id],
+    );
   }
 
   async insertEvent(event: EventRecord): Promise<void> {
@@ -465,6 +630,14 @@ export class D1Store implements Store {
   async findChecklistById(id: string): Promise<ChecklistRecord | null> {
     const row = await this.first<ChecklistRow>('SELECT * FROM checklists WHERE id = ?', [id]);
     return row ? mapChecklist(row) : null;
+  }
+
+  async listChecklistsForOwner(ownerType: ChecklistRecord['ownerType'], ownerId: string): Promise<ChecklistRecord[]> {
+    const rows = await this.all<ChecklistRow>(
+      'SELECT * FROM checklists WHERE owner_type = ? AND owner_id = ? ORDER BY created_at',
+      [ownerType, ownerId],
+    );
+    return rows.map(mapChecklist);
   }
 
   async insertChecklistItem(item: ChecklistItemRecord): Promise<void> {
@@ -647,13 +820,45 @@ function mapMembership(row: MembershipRow): MembershipRecord {
   };
 }
 
+function mapSession(row: SessionRow): AuthSessionRecord {
+  return {
+    token: row.token,
+    userId: row.user_id,
+    createdAt: row.created_at,
+    deviceId: row.device_id,
+    lastRefreshedAt: row.last_refreshed_at ?? row.created_at,
+    refreshSeq: row.refresh_seq ?? 0,
+    revokedAt: row.revoked_at,
+  };
+}
+
 function mapChild(row: ChildRow): ChildRecord {
+  const linked = Number(row.has_parent_link) === 1;
   return {
     id: row.id,
-    parentUserId: row.parent_user_id,
+    parentUserId: linked ? row.parent_user_id : null,
+    createdBy: row.created_by ?? row.parent_user_id,
     organizationId: row.organization_id,
     name: row.name,
     birthDate: row.birth_date,
+    createdAt: row.created_at,
+  };
+}
+
+function mapChildLink(row: ChildLinkRow): ChildLinkRecord {
+  return { childId: row.child_id, userId: row.user_id, createdAt: row.created_at };
+}
+
+function mapInvite(row: InviteRow): InviteRecord {
+  return {
+    id: row.id,
+    code: row.code,
+    kind: row.kind,
+    organizationId: row.organization_id,
+    childId: row.child_id,
+    createdBy: row.created_by,
+    redeemedBy: row.redeemed_by,
+    redeemedAt: row.redeemed_at,
     createdAt: row.created_at,
   };
 }

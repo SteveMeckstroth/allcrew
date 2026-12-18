@@ -95,6 +95,19 @@ export class AllCrewWorld extends World {
   previousAccessToken: string | null = null;
   lastError: DomainError | null = null;
   completedActions = 0;
+  stepKind: 'Context' | 'Action' | 'Outcome' | 'Unknown' = 'Unknown';
+  deviceTokens = new Map<string, Map<string, string>>();
+  familyInvites: { code: string; childName: string; organizationName: string; redeemedBy: string | null }[] = [];
+  leaderInvites: { code: string; organizationName: string; redeemedBy: string | null }[] = [];
+  lastFamilyCode: string | null = null;
+  lastLeaderCode: string | null = null;
+  closedSetup = new Set<string>();
+  listedOrganizations: string[] | null = null;
+  listedRoster: string[] | null = null;
+  listedChildren: { name: string; organizationName: string }[] | null = null;
+  listedEvents: { name: string; kind: string }[] | null = null;
+  listedSubgroups: string[] | null = null;
+  listedChecklists: string[] | null = null;
 
   constructor(options: IWorldOptions) {
     super(options);
@@ -131,6 +144,19 @@ export class AllCrewWorld extends World {
     this.previousAccessToken = null;
     this.lastError = null;
     this.completedActions = 0;
+    this.stepKind = 'Unknown';
+    this.deviceTokens = new Map();
+    this.familyInvites = [];
+    this.leaderInvites = [];
+    this.lastFamilyCode = null;
+    this.lastLeaderCode = null;
+    this.closedSetup = new Set();
+    this.listedOrganizations = null;
+    this.listedRoster = null;
+    this.listedChildren = null;
+    this.listedEvents = null;
+    this.listedSubgroups = null;
+    this.listedChecklists = null;
   }
 
   setDate(date: string): void {
@@ -149,13 +175,13 @@ export class AllCrewWorld extends World {
     return client;
   }
 
-  async succeed(action: () => Promise<void>): Promise<void> {
+  async succeed(action: () => Promise<unknown>): Promise<void> {
     this.lastError = null;
     await action();
     this.completedActions += 1;
   }
 
-  async attempt(action: () => Promise<void>): Promise<void> {
+  async attempt(action: () => Promise<unknown>): Promise<void> {
     this.lastError = null;
     try {
       await action();

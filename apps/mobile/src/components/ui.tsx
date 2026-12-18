@@ -164,14 +164,13 @@ export function Disclosure({ symbol, title, children }: { symbol: SymbolName; ti
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
-        accessibilityLabel={`${title}, ${open ? 'open' : 'closed'}`}
+        accessibilityLabel={title}
         onPress={() => setOpen((value) => !value)}
         style={styles.disclosure}
       >
         <SymbolView name={symbol} tintColor={tokens.color.text} size={26} />
         <Text style={styles.section}>{title}</Text>
         <SymbolView name={open ? symbols.chevronUp : symbols.chevronDown} tintColor={tokens.color.text} size={24} />
-        <Text style={styles.captionStrong}>{open ? 'Open' : 'Closed'}</Text>
       </Pressable>
       {open ? <View style={styles.stack}>{children}</View> : null}
     </View>

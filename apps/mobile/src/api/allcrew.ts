@@ -10,6 +10,8 @@ import type {
   EventKind,
   GroupSchedule,
   HealthBody,
+  InviteView,
+  MemberOrganization,
   Offering,
   OrganizationType,
   OrganizationView,
@@ -44,7 +46,7 @@ export const allcrew = {
   signup(input: { name: string; email: string; password: string; role: Role }) {
     return apiRequest<{ user: PublicUser }>('/v1/signup', { body: input });
   },
-  login(input: { email: string; password: string }) {
+  login(input: { email: string; password: string; deviceId: string }) {
     return apiRequest<{ token: string; user: PublicUser }>('/v1/login', { body: input });
   },
   offering() {
@@ -62,14 +64,49 @@ export const allcrew = {
   createOrganization(token: string, input: { name: string; type: OrganizationType }) {
     return apiRequest<{ organization: OrganizationView }>('/v1/organizations', { token, body: input });
   },
-  joinOrganization(token: string, inviteCode: string) {
-    return apiRequest<{ organization: OrganizationView }>('/v1/organizations/join', { token, body: { inviteCode } });
+  listOrganizations(token: string) {
+    return apiRequest<{ organizations: MemberOrganization[] }>('/v1/organizations', { token });
+  },
+  listChildren(token: string) {
+    return apiRequest<{ children: ChildView[] }>('/v1/children', { token });
+  },
+  listRoster(token: string, organizationId: string) {
+    return apiRequest<{ children: ChildView[] }>(`/v1/organizations/${encodeURIComponent(organizationId)}/roster`, { token });
+  },
+  listEvents(token: string, organizationId: string) {
+    return apiRequest<{ events: ScheduleEvent[] }>(`/v1/organizations/${encodeURIComponent(organizationId)}/events`, { token });
+  },
+  listSubgroups(token: string, organizationId: string) {
+    return apiRequest<{ subgroups: SubgroupView[] }>(`/v1/organizations/${encodeURIComponent(organizationId)}/subgroups`, {
+      token,
+    });
+  },
+  addRosterChild(token: string, organizationId: string, input: { name: string; birthDate: string }) {
+    return apiRequest<{ child: ChildView }>(`/v1/organizations/${encodeURIComponent(organizationId)}/roster`, {
+      token,
+      body: input,
+    });
+  },
+  createFamilyInvite(token: string, organizationId: string, childId: string) {
+    return apiRequest<{ invite: InviteView }>(
+      `/v1/organizations/${encodeURIComponent(organizationId)}/children/${encodeURIComponent(childId)}/family-invites`,
+      { token, body: {} },
+    );
+  },
+  createLeaderInvite(token: string, organizationId: string) {
+    return apiRequest<{ invite: InviteView }>(`/v1/organizations/${encodeURIComponent(organizationId)}/leader-invites`, {
+      token,
+      body: {},
+    });
+  },
+  redeemInvite(token: string, code: string) {
+    return apiRequest<{ organization: OrganizationView; invite: InviteView }>('/v1/invites/redeem', {
+      token,
+      body: { code },
+    });
   },
   schedule(token: string, organizationId: string) {
     return apiRequest<GroupSchedule>(`/v1/organizations/${encodeURIComponent(organizationId)}/schedule`, { token });
-  },
-  linkChild(token: string, input: { organizationId: string; name: string; birthDate: string }) {
-    return apiRequest<{ child: ChildView }>('/v1/children', { token, body: input });
   },
   scheduleEvent(
     token: string,
@@ -112,6 +149,19 @@ export const allcrew = {
     return apiRequest<ChecklistProgress>(`/v1/checklists/${encodeURIComponent(checklistId)}/progress`, {
       token,
       query: { childId },
+    });
+  },
+  listEventChecklists(token: string, eventId: string) {
+    return apiRequest<{ checklists: ChecklistView[] }>(`/v1/events/${encodeURIComponent(eventId)}/checklists`, { token });
+  },
+  listSubgroupChecklists(token: string, subgroupId: string) {
+    return apiRequest<{ checklists: ChecklistView[] }>(`/v1/subgroups/${encodeURIComponent(subgroupId)}/checklists`, {
+      token,
+    });
+  },
+  listChecklistChildren(token: string, checklistId: string) {
+    return apiRequest<{ progress: ChecklistProgress[] }>(`/v1/checklists/${encodeURIComponent(checklistId)}/children`, {
+      token,
     });
   },
   postPrivateSession(

@@ -9,9 +9,11 @@ import type {
   ChecklistCheckRecord,
   ChecklistItemRecord,
   ChecklistRecord,
+  ChildLinkRecord,
   ChildRecord,
   EntitlementRecord,
   EventRecord,
+  InviteRecord,
   MembershipRecord,
   OrganizationRecord,
   PracticeRecord,
@@ -34,6 +36,8 @@ export class MemoryStore implements Store {
   private readonly organizations: OrganizationRecord[] = [];
   private readonly memberships: MembershipRecord[] = [];
   private readonly children: ChildRecord[] = [];
+  private readonly childLinks: ChildLinkRecord[] = [];
+  private readonly invites: InviteRecord[] = [];
   private readonly events: EventRecord[] = [];
   private readonly subgroups: SubgroupRecord[] = [];
   private readonly assignments: AssignmentRecord[] = [];
@@ -64,6 +68,20 @@ export class MemoryStore implements Store {
 
   async findAuthSession(token: string): Promise<AuthSessionRecord | null> {
     return clone(this.sessions.find((session) => session.token === token) ?? null);
+  }
+
+  async listAuthSessionsForUser(userId: string): Promise<AuthSessionRecord[]> {
+    return clone(this.sessions.filter((session) => session.userId === userId));
+  }
+
+  async revokeAuthSession(token: string, revokedAt: string): Promise<void> {
+    const session = this.sessions.find((existing) => existing.token === token);
+    if (session && !session.revokedAt) session.revokedAt = revokedAt;
+  }
+
+  async nextRefreshSeq(userId: string): Promise<number> {
+    const seqs = this.sessions.filter((session) => session.userId === userId).map((session) => session.refreshSeq);
+    return Math.max(0, ...seqs) + 1;
   }
 
   async insertOauthGrant(grant: OauthGrantRecord): Promise<void> {
@@ -116,19 +134,40 @@ export class MemoryStore implements Store {
     return clone(this.organizations.find((org) => org.inviteCode === code) ?? null);
   }
 
+  async listOrganizationsCreatedBy(userId: string): Promise<OrganizationRecord[]> {
+    return clone(this.organizations.filter((org) => org.createdBy === userId));
+  }
+
   async insertMembership(membership: MembershipRecord): Promise<void> {
     this.memberships.push(clone(membership));
   }
 
   async findMembership(organizationId: string, userId: string): Promise<MembershipRecord | null> {
+    const rows = this.memberships.filter(
+      (membership) => membership.organizationId === organizationId && membership.userId === userId,
+    );
+    return clone(rows.find((membership) => membership.role === 'leader') ?? rows[0] ?? null);
+  }
+
+  async findMembershipRole(
+    organizationId: string,
+    userId: string,
+    role: MembershipRecord['role'],
+  ): Promise<MembershipRecord | null> {
     return clone(
-      this.memberships.find((membership) => membership.organizationId === organizationId && membership.userId === userId) ??
-        null,
+      this.memberships.find(
+        (membership) =>
+          membership.organizationId === organizationId && membership.userId === userId && membership.role === role,
+      ) ?? null,
     );
   }
 
   async listMembershipsForUser(userId: string): Promise<MembershipRecord[]> {
     return clone(this.memberships.filter((membership) => membership.userId === userId));
+  }
+
+  async listMembershipsForOrganization(organizationId: string): Promise<MembershipRecord[]> {
+    return clone(this.memberships.filter((membership) => membership.organizationId === organizationId));
   }
 
   async insertChild(child: ChildRecord): Promise<void> {
@@ -140,7 +179,53 @@ export class MemoryStore implements Store {
   }
 
   async listChildrenForParent(parentUserId: string): Promise<ChildRecord[]> {
-    return clone(this.children.filter((child) => child.parentUserId === parentUserId));
+    const ids = new Set(this.childLinks.filter((link) => link.userId === parentUserId).map((link) => link.childId));
+    return clone(this.children.filter((child) => ids.has(child.id)));
+  }
+
+  async listChildrenForOrganization(organizationId: string): Promise<ChildRecord[]> {
+    return clone(this.children.filter((child) => child.organizationId === organizationId));
+  }
+
+  async markChildLinked(childId: string, userId: string): Promise<void> {
+    const child = this.children.find((existing) => existing.id === childId);
+    if (child && !child.parentUserId) child.parentUserId = userId;
+  }
+
+  async insertChildLink(link: ChildLinkRecord): Promise<void> {
+    this.childLinks.push(clone(link));
+  }
+
+  async findChildLink(childId: string, userId: string): Promise<ChildLinkRecord | null> {
+    return clone(this.childLinks.find((link) => link.childId === childId && link.userId === userId) ?? null);
+  }
+
+  async listChildLinksForChild(childId: string): Promise<ChildLinkRecord[]> {
+    return clone(this.childLinks.filter((link) => link.childId === childId));
+  }
+
+  async listChildLinksForUser(userId: string): Promise<ChildLinkRecord[]> {
+    return clone(this.childLinks.filter((link) => link.userId === userId));
+  }
+
+  async insertInvite(invite: InviteRecord): Promise<void> {
+    this.invites.push(clone(invite));
+  }
+
+  async findInviteByCode(code: string): Promise<InviteRecord | null> {
+    return clone(this.invites.find((invite) => invite.code === code) ?? null);
+  }
+
+  async findInviteById(id: string): Promise<InviteRecord | null> {
+    return clone(this.invites.find((invite) => invite.id === id) ?? null);
+  }
+
+  async markInviteRedeemed(id: string, userId: string, redeemedAt: string): Promise<void> {
+    const invite = this.invites.find((existing) => existing.id === id);
+    if (invite && !invite.redeemedBy) {
+      invite.redeemedBy = userId;
+      invite.redeemedAt = redeemedAt;
+    }
   }
 
   async insertEvent(event: EventRecord): Promise<void> {
@@ -197,6 +282,10 @@ export class MemoryStore implements Store {
 
   async findChecklistById(id: string): Promise<ChecklistRecord | null> {
     return clone(this.checklists.find((checklist) => checklist.id === id) ?? null);
+  }
+
+  async listChecklistsForOwner(ownerType: ChecklistRecord['ownerType'], ownerId: string): Promise<ChecklistRecord[]> {
+    return clone(this.checklists.filter((checklist) => checklist.ownerType === ownerType && checklist.ownerId === ownerId));
   }
 
   async insertChecklistItem(item: ChecklistItemRecord): Promise<void> {

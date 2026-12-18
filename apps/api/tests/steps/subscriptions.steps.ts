@@ -26,7 +26,6 @@ Then('both actions succeed', function (this: AllCrewWorld) {
 Then('{string} does not need the {string} entitlement', async function (this: AllCrewWorld, name: string, entitlementId: string) {
   assert.equal(entitlementId, 'pro');
   const actor = this.actor(name);
-  assert.equal(actor.role, 'coach');
   assert.equal(await this.service.hasProEntitlement(actor.token), false);
 });
 

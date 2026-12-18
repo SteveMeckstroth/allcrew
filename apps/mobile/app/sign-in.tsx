@@ -14,7 +14,7 @@ import { tokens } from '@/src/theme/tokens';
 type Mode = 'sign-in' | 'sign-up';
 
 export default function SignInScreen() {
-  const { user, health, checkHealth, signIn, signUp } = useAuth();
+  const { user, notice, health, checkHealth, signIn, signUp } = useAuth();
   const [mode, setMode] = useState<Mode>('sign-in');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -60,6 +60,7 @@ export default function SignInScreen() {
         AllCrew
       </Text>
       <HealthCard health={health} />
+      {notice ? <Banner symbol={symbols.warning} title="Signed out on this device" body={notice} /> : null}
       <ChoiceGroup
         label="Account action"
         value={mode}

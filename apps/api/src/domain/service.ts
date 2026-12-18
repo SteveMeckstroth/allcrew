@@ -1,3 +1,15 @@
+import {
+  isSetupWindowOpen,
+  MAX_ACTIVE_DEVICES,
+  MAX_LINKED_ADULTS,
+  openLeaderSeats,
+  SANDBOX_CHILD_CAP,
+  SANDBOX_LEADER_CAP,
+  SANDBOX_ORGANIZATION_CAP,
+  setupWindowEndsOn,
+  WAIVED_COACH_SEAT_PRICE_USD,
+  waivedCoachSeats,
+} from './access.ts';
 import { INVITE_CODE_PATTERN, type Deps } from './deps.ts';
 import { isEntitlementActive, offering, PRO_ENTITLEMENT_ID, PRO_TRIAL_DAYS } from './entitlements.ts';
 import { DomainError } from './errors.ts';
@@ -10,6 +22,7 @@ import type { Store } from './store.ts';
 import { addDays, addMinutes, assertBirthDate, assertRange, inclusiveDayRange, timestamp } from './time.ts';
 import {
   toChildView,
+  toInviteView,
   toOrganizationView,
   toPublicUser,
   type BookingRecord,
@@ -20,10 +33,16 @@ import {
   type CompanionChecklist,
   type CompanionIdentity,
   type CompanionOpenSlot,
+  type DeviceView,
+  type EntitlementSource,
   type EventKind,
   type GroupSchedule,
+  type InviteView,
   type McpDescription,
   type McpToolResult,
+  type MemberOrganization,
+  type MembershipRole,
+  type OrganizationAccess,
   type OauthClientRecord,
   type OauthGrantRecord,
   type Offering,
@@ -75,7 +94,7 @@ export class AllCrewService {
     return toPublicUser(user);
   }
 
-  async login(input: { email: string; password: string }): Promise<{ token: string; user: PublicUser }> {
+  async login(input: { email: string; password: string; deviceId?: string | null }): Promise<{ token: string; user: PublicUser }> {
     const email = normalizeEmail(input.email);
     const user = await this.store.findUserByEmail(email);
     const hash = user ? user.passwordHash : '';
@@ -83,14 +102,43 @@ export class AllCrewService {
     if (!user || !safeEqual(hash, actual)) {
       throw new DomainError('INVALID_CREDENTIALS', 'The credentials are not valid');
     }
+    const deviceId = normalizeDeviceId(input.deviceId);
+    if (deviceId) await this.claimDevice(user.id, deviceId);
+    const now = this.deps.now();
     const token = this.deps.newToken();
-    await this.store.insertAuthSession({ token, userId: user.id, createdAt: this.deps.now() });
+    await this.store.insertAuthSession({
+      token,
+      userId: user.id,
+      createdAt: now,
+      deviceId,
+      lastRefreshedAt: now,
+      refreshSeq: deviceId ? await this.store.nextRefreshSeq(user.id) : 0,
+      revokedAt: null,
+    });
     return { token, user: toPublicUser(user) };
+  }
+
+  async listActiveDevices(token: string): Promise<DeviceView[]> {
+    const user = await this.requireUser(token);
+    const sessions = await this.store.listAuthSessionsForUser(user.id);
+    const active = sessions.filter((session) => session.deviceId && !session.revokedAt);
+    const byDevice = new Map<string, DeviceView>();
+    for (const session of active) {
+      if (!session.deviceId) continue;
+      const current = byDevice.get(session.deviceId);
+      if (!current || session.lastRefreshedAt > current.lastRefreshedAt) {
+        byDevice.set(session.deviceId, { deviceId: session.deviceId, lastRefreshedAt: session.lastRefreshedAt });
+      }
+    }
+    return [...byDevice.values()].sort((a, b) => a.deviceId.localeCompare(b.deviceId));
   }
 
   async createOrganization(token: string, input: { name: string; type: OrganizationType }): Promise<OrganizationView> {
     const user = await this.requireUser(token);
-    if (user.role !== 'coach') throw new DomainError('FORBIDDEN', 'Only a coach or leader can create an organization');
+    const created = await this.store.listOrganizationsCreatedBy(user.id);
+    if (created.length >= SANDBOX_ORGANIZATION_CAP) {
+      throw new DomainError('SANDBOX_ORGANIZATION_LIMIT', 'The free coach sandbox allows 1 organization');
+    }
     const name = requiredText(input.name, 'Organization name');
     const inviteCode = await this.allocateInviteCode();
     const org = {
@@ -102,12 +150,7 @@ export class AllCrewService {
       createdAt: this.deps.now(),
     };
     await this.store.insertOrganization(org);
-    await this.store.insertMembership({
-      organizationId: org.id,
-      userId: user.id,
-      role: 'leader',
-      createdAt: this.deps.now(),
-    });
+    await this.ensureRole(user.id, org.id, 'leader');
     return toOrganizationView(org);
   }
 
@@ -118,46 +161,37 @@ export class AllCrewService {
     if (!coach || coach.role !== 'coach') {
       throw new DomainError('NOT_A_COACH', 'Only a coach or leader account can lead an organization');
     }
-    const existing = await this.store.findMembership(organizationId, coach.id);
+    const existing = await this.store.findMembershipRole(organizationId, coach.id, 'leader');
     if (existing) return;
-    await this.store.insertMembership({
-      organizationId,
-      userId: coach.id,
-      role: 'leader',
-      createdAt: this.deps.now(),
-    });
+    await this.assertCanLead(coach, organizationId);
+    await this.ensureRole(coach.id, organizationId, 'leader');
   }
 
   async joinOrganization(token: string, inviteCode: string): Promise<OrganizationView> {
-    const user = await this.requireUser(token);
-    if (user.role !== 'parent') throw new DomainError('NOT_A_PARENT', 'Only a parent joins with an invite code');
-    const org = await this.store.findOrganizationByInviteCode(inviteCode.trim().toUpperCase());
-    if (!org) throw new DomainError('INVITE_NOT_FOUND', 'The invite code is not valid');
-    const existing = await this.store.findMembership(org.id, user.id);
-    if (existing) return toOrganizationView(org);
-    await this.assertParentOrgCapacity(user);
-    await this.store.insertMembership({
-      organizationId: org.id,
-      userId: user.id,
-      role: 'parent',
-      createdAt: this.deps.now(),
-    });
-    return toOrganizationView(org);
+    const redeemed = await this.redeemInvite(token, inviteCode);
+    return redeemed.organization;
   }
 
-  async linkChild(
+  async addRosterChild(
     token: string,
     input: { organizationId: string; name: string; birthDate: string },
   ): Promise<ReturnType<typeof toChildView>> {
     const user = await this.requireUser(token);
-    if (user.role !== 'parent') throw new DomainError('NOT_A_PARENT', 'Only a parent can link a child');
-    await this.requireMember(user, input.organizationId);
+    try {
+      await this.requireLeader(user, input.organizationId);
+    } catch (error) {
+      if (error instanceof DomainError && error.code === 'FORBIDDEN') {
+        throw new DomainError('ROSTER_LEADERS_ONLY', 'Only a coach or leader adds children to the roster');
+      }
+      throw error;
+    }
     const name = requiredText(input.name, 'Child name');
     assertBirthDate(input.birthDate);
-    await this.assertParentChildCapacity(user);
+    await this.assertRosterCapacity(input.organizationId);
     const child: ChildRecord = {
       id: this.deps.newId(),
-      parentUserId: user.id,
+      parentUserId: null,
+      createdBy: user.id,
       organizationId: input.organizationId,
       name,
       birthDate: input.birthDate,
@@ -167,19 +201,215 @@ export class AllCrewService {
     return toChildView(child);
   }
 
+  async linkOwnAccount(token: string, organizationId: string, childId: string): Promise<void> {
+    const user = await this.requireUser(token);
+    await this.requireLeader(user, organizationId);
+    const child = await this.requireChild(childId);
+    if (child.organizationId !== organizationId) {
+      throw new DomainError('VALIDATION', 'That child is not part of this organization');
+    }
+    await this.linkAdultToChild(user, child);
+  }
+
+  async generateFamilyInvite(token: string, organizationId: string, childId: string): Promise<InviteView> {
+    const user = await this.requireUser(token);
+    const child = await this.requireChild(childId);
+    if (child.organizationId !== organizationId) {
+      throw new DomainError('VALIDATION', 'That child is not part of this organization');
+    }
+    const leader = await this.store.findMembershipRole(organizationId, user.id, 'leader');
+    const linked = await this.store.findChildLink(child.id, user.id);
+    if (!leader && !linked) {
+      throw new DomainError('FORBIDDEN', 'Only a leader or a linked adult can invite another adult');
+    }
+    return this.insertInvite({
+      kind: 'family',
+      organizationId,
+      childId: child.id,
+      createdBy: user.id,
+    });
+  }
+
+  async generateLeaderInvite(token: string, organizationId: string): Promise<InviteView> {
+    const user = await this.requireUser(token);
+    await this.requireLeader(user, organizationId);
+    return this.insertInvite({ kind: 'leader', organizationId, childId: null, createdBy: user.id });
+  }
+
+  async getInvite(token: string, code: string): Promise<InviteView> {
+    const user = await this.requireUser(token);
+    const invite = await this.requireInvite(code);
+    await this.requireMember(user, invite.organizationId);
+    return toInviteView(invite);
+  }
+
+  async redeemInvite(token: string, rawCode: string): Promise<{ organization: OrganizationView; invite: InviteView }> {
+    const user = await this.requireUser(token);
+    const invite = await this.requireInvite(rawCode);
+    if (invite.redeemedBy) throw new DomainError('INVITE_REDEEMED', 'The invite code has already been redeemed');
+    if (invite.kind === 'leader') {
+      await this.assertCanLead(user, invite.organizationId);
+      await this.store.markInviteRedeemed(invite.id, user.id, this.deps.now());
+      await this.ensureRole(user.id, invite.organizationId, 'leader');
+    } else {
+      if (!invite.childId) throw new DomainError('INVITE_NOT_FOUND', 'The invite code is not valid');
+      const child = await this.requireChild(invite.childId);
+      await this.linkAdultToChild(user, child);
+      await this.store.markInviteRedeemed(invite.id, user.id, this.deps.now());
+    }
+    const org = await this.store.findOrganizationById(invite.organizationId);
+    if (!org) throw new DomainError('NOT_FOUND', 'Organization not found');
+    const updated = await this.store.findInviteById(invite.id);
+    if (!updated) throw new DomainError('NOT_FOUND', 'Invite not found');
+    return { organization: toOrganizationView(org), invite: toInviteView(updated) };
+  }
+
   async getChild(token: string, childId: string): Promise<ReturnType<typeof toChildView>> {
     const user = await this.requireUser(token);
     const child = await this.requireChild(childId);
-    if (child.parentUserId !== user.id) {
-      await this.requireLeader(user, child.organizationId);
-    }
-    return toChildView(child);
+    const link = await this.store.findChildLink(child.id, user.id);
+    if (!link) await this.requireLeader(user, child.organizationId);
+    return toChildView(await this.requireChild(childId));
   }
 
-  async getMembership(token: string, organizationId: string): Promise<'leader' | 'parent' | null> {
+  async getMembership(token: string, organizationId: string): Promise<MembershipRole | null> {
     const user = await this.requireUser(token);
     const membership = await this.store.findMembership(organizationId, user.id);
     return membership?.role ?? null;
+  }
+
+  async hasMembershipRole(token: string, organizationId: string, role: MembershipRole): Promise<boolean> {
+    const user = await this.requireUser(token);
+    const membership = await this.store.findMembershipRole(organizationId, user.id, role);
+    return membership !== null;
+  }
+
+  async isLinkedTo(token: string, childId: string): Promise<boolean> {
+    const user = await this.requireUser(token);
+    const link = await this.store.findChildLink(childId, user.id);
+    return link !== null;
+  }
+
+  async linkedAdultCount(token: string, childId: string): Promise<number> {
+    const user = await this.requireUser(token);
+    const child = await this.requireChild(childId);
+    const link = await this.store.findChildLink(child.id, user.id);
+    if (!link) await this.requireLeader(user, child.organizationId);
+    const links = await this.store.listChildLinksForChild(child.id);
+    return links.length;
+  }
+
+  async listOrganizations(token: string): Promise<MemberOrganization[]> {
+    const user = await this.requireUser(token);
+    const memberships = await this.store.listMembershipsForUser(user.id);
+    const byOrg = new Map<string, MembershipRole[]>();
+    for (const membership of memberships) {
+      const roles = byOrg.get(membership.organizationId) ?? [];
+      roles.push(membership.role);
+      byOrg.set(membership.organizationId, roles);
+    }
+    const views: MemberOrganization[] = [];
+    for (const [organizationId, roles] of byOrg) {
+      const org = await this.store.findOrganizationById(organizationId);
+      if (!org) continue;
+      views.push({
+        ...toOrganizationView(org),
+        roles,
+        access: await this.organizationAccess(token, organizationId),
+      });
+    }
+    views.sort((a, b) => a.name.localeCompare(b.name));
+    return views;
+  }
+
+  async listRoster(token: string, organizationId: string): Promise<ReturnType<typeof toChildView>[]> {
+    const user = await this.requireUser(token);
+    await this.requireMember(user, organizationId);
+    const children = await this.store.listChildrenForOrganization(organizationId);
+    return children.map(toChildView).sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  async listMyChildren(token: string): Promise<ReturnType<typeof toChildView>[]> {
+    const user = await this.requireUser(token);
+    const children = await this.store.listChildrenForParent(user.id);
+    return children.map(toChildView).sort((a, b) => a.name.localeCompare(b.name) || a.organizationId.localeCompare(b.organizationId));
+  }
+
+  async listEvents(token: string, organizationId: string) {
+    const schedule = await this.getGroupSchedule(token, organizationId);
+    return schedule.events;
+  }
+
+  async listSubgroups(token: string, organizationId: string): Promise<SubgroupView[]> {
+    const user = await this.requireUser(token);
+    await this.requireMember(user, organizationId);
+    const subgroups = await this.store.listSubgroupsForOrganization(organizationId);
+    const views: SubgroupView[] = [];
+    for (const subgroup of subgroups) views.push(await this.getSubgroup(token, subgroup.id));
+    views.sort((a, b) => a.name.localeCompare(b.name));
+    return views;
+  }
+
+  async listChecklists(token: string, ownerType: 'event' | 'subgroup', ownerId: string): Promise<ChecklistView[]> {
+    await this.checklistOwner(ownerType, ownerId);
+    const user = await this.requireUser(token);
+    const owner = await this.checklistOwner(ownerType, ownerId);
+    await this.requireMember(user, owner.organizationId);
+    const checklists = await this.store.listChecklistsForOwner(ownerType, ownerId);
+    const views: ChecklistView[] = [];
+    for (const checklist of checklists) views.push(await this.getChecklist(token, checklist.id));
+    return views;
+  }
+
+  async listChecklistProgress(token: string, checklistId: string): Promise<ChecklistProgress[]> {
+    const checklist = await this.getChecklist(token, checklistId);
+    const owner = await this.checklistOwner(checklist.ownerType, checklist.ownerId);
+    const children = await this.store.listChildrenForOrganization(owner.organizationId);
+    const progress: ChecklistProgress[] = [];
+    for (const child of children) progress.push(await this.getChecklistProgress(token, checklistId, child.id));
+    return progress.sort((a, b) => a.childName.localeCompare(b.childName));
+  }
+
+  async organizationAccess(token: string, organizationId: string): Promise<OrganizationAccess> {
+    const user = await this.requireUser(token);
+    await this.requireMember(user, organizationId);
+    return this.buildAccess(organizationId);
+  }
+
+  async organizationCreatedAt(token: string, organizationId: string): Promise<string> {
+    const user = await this.requireUser(token);
+    await this.requireMember(user, organizationId);
+    const org = await this.store.findOrganizationById(organizationId);
+    if (!org) throw new DomainError('NOT_FOUND', 'Organization not found');
+    return org.createdAt;
+  }
+
+  async hasWaivedCoachSeat(token: string, organizationId?: string): Promise<boolean> {
+    const user = await this.requireUser(token);
+    return this.occupiesWaivedSeat(user, organizationId);
+  }
+
+  async ensureMembership(userId: string, organizationId: string, role: MembershipRole): Promise<void> {
+    await this.ensureRole(userId, organizationId, role);
+  }
+
+  async grantEntitlement(input: {
+    userId: string;
+    source: EntitlementSource;
+    endsAt: string;
+    status?: 'active' | 'expired';
+  }): Promise<void> {
+    const user = await this.store.findUserById(input.userId);
+    if (!user) throw new DomainError('NOT_FOUND', 'User not found');
+    const now = this.deps.now();
+    await this.store.upsertEntitlement({
+      userId: user.id,
+      entitlementId: PRO_ENTITLEMENT_ID,
+      source: input.source,
+      status: input.status ?? 'active',
+      endsAt: input.endsAt,
+      updatedAt: now,
+    });
   }
 
   async scheduleEvent(
@@ -366,15 +596,15 @@ export class AllCrewService {
 
   async setChecklistItem(token: string, itemId: string, childId: string, completed: boolean): Promise<void> {
     const user = await this.requireUser(token);
-    if (user.role !== 'parent') throw new DomainError('FORBIDDEN', 'A parent updates checklist items');
     const item = await this.store.findChecklistItem(itemId);
     if (!item) throw new DomainError('NOT_FOUND', 'Checklist item not found');
     const checklist = await this.requireChecklist(item.checklistId);
     const owner = await this.checklistOwner(checklist.ownerType, checklist.ownerId);
     await this.requireMember(user, owner.organizationId);
     const child = await this.requireChild(childId);
-    if (child.parentUserId !== user.id) {
-      throw new DomainError('FORBIDDEN', 'A parent completes checklist items for their own child');
+    const link = await this.store.findChildLink(child.id, user.id);
+    if (!link) {
+      throw new DomainError('FORBIDDEN', 'A linked adult completes checklist items for their own child');
     }
     if (child.organizationId !== owner.organizationId) {
       throw new DomainError('VALIDATION', 'That child is not part of this checklist');
@@ -410,7 +640,7 @@ export class AllCrewService {
     const checklist = await this.getChecklist(token, checklistId);
     const child = await this.requireChild(childId);
     const user = await this.requireUser(token);
-    if (child.parentUserId !== user.id) await this.requireLeader(user, child.organizationId);
+    await this.requireMember(user, child.organizationId);
     const items = [];
     let completed = 0;
     for (const item of checklist.items) {
@@ -463,8 +693,7 @@ export class AllCrewService {
 
   async bookPrivateSession(token: string, slotId: string, childId: string, driverName: string): Promise<PrivateSessionView> {
     const user = await this.requireUser(token);
-    if (user.role !== 'parent') throw new DomainError('NOT_A_PARENT', 'Only a parent can book a private session');
-    if (!(await this.parentHasPro(user))) {
+    if (!(await this.parentLimitsLifted(user))) {
       throw new DomainError('FREE_TIER_PRIVATE_SESSIONS', 'Private sessions require AllCrew Pro');
     }
     const slot = await this.store.findSlotById(slotId);
@@ -472,7 +701,8 @@ export class AllCrewService {
     if (slot.status !== 'open') throw new DomainError('SLOT_NOT_OPEN', 'The slot is no longer open');
     await this.requireMember(user, slot.organizationId);
     const child = await this.requireChild(childId);
-    if (child.parentUserId !== user.id) throw new DomainError('FORBIDDEN', 'A parent books for their own child');
+    const link = await this.store.findChildLink(child.id, user.id);
+    if (!link) throw new DomainError('FORBIDDEN', 'A parent books for their own child');
     if (child.organizationId !== slot.organizationId) {
       throw new DomainError('VALIDATION', 'That child is not part of this organization');
     }
@@ -518,13 +748,12 @@ export class AllCrewService {
 
   async getFamilyTimeline(token: string): Promise<TimelineEntry[]> {
     const user = await this.requireUser(token);
-    if (user.role === 'coach') return [];
-    if (!(await this.parentHasPro(user))) {
+    const linked = await this.store.listChildrenForParent(user.id);
+    if (!(await this.parentLimitsLifted(user))) {
+      if (user.role === 'coach' && linked.length === 0) return [];
       throw new DomainError('FREE_TIER_FAMILY_TIMELINE', 'The family timeline requires AllCrew Pro');
     }
-    const memberships = await this.store.listMembershipsForUser(user.id);
-    const orgIds = new Set(memberships.filter((membership) => membership.role === 'parent').map((membership) => membership.organizationId));
-    const children = (await this.store.listChildrenForParent(user.id)).filter((child) => orgIds.has(child.organizationId));
+    const children = linked;
     const entries: TimelineEntry[] = [];
 
     for (const child of children) {
@@ -567,7 +796,8 @@ export class AllCrewService {
       }
     }
 
-    const bookings = (await this.store.listBookings()).filter((booking) => booking.parentUserId === user.id);
+    const childIds = new Set(children.map((child) => child.id));
+    const bookings = (await this.store.listBookings()).filter((booking) => childIds.has(booking.childId));
     for (const booking of bookings) {
       const slot = await this.store.findSlotById(booking.slotId);
       const child = children.find((candidate) => candidate.id === booking.childId);
@@ -848,7 +1078,6 @@ export class AllCrewService {
 
   async hasProEntitlement(token: string): Promise<boolean> {
     const user = await this.requireUser(token);
-    if (user.role !== 'parent') return false;
     return this.parentHasPro(user);
   }
 
@@ -892,7 +1121,7 @@ export class AllCrewService {
       input.type === 'BILLING_ISSUE';
     if (!expired && !active) return { applied: false };
     const user = await this.store.findUserById(input.appUserId);
-    if (!user || user.role !== 'parent') return { applied: false };
+    if (!user) return { applied: false };
     const now = this.deps.now();
     await this.store.upsertEntitlement({
       userId: user.id,
@@ -911,7 +1140,6 @@ export class AllCrewService {
     }
     const user = await this.store.findUserById(input.userId);
     if (!user) throw new DomainError('NOT_FOUND', 'User not found');
-    if (user.role !== 'parent') return;
     await this.store.upsertEntitlement({
       userId: user.id,
       entitlementId: PRO_ENTITLEMENT_ID,
@@ -927,10 +1155,9 @@ export class AllCrewService {
     return isEntitlementActive(record, this.deps.now());
   }
 
-  private async assertParentOrgCapacity(user: UserRecord): Promise<void> {
-    const memberships = await this.store.listMembershipsForUser(user.id);
-    const parentMemberships = memberships.filter((membership) => membership.role === 'parent');
-    if (parentMemberships.length >= 1 && !(await this.parentHasPro(user))) {
+  private async assertParentOrgCapacity(user: UserRecord, organizationId: string): Promise<void> {
+    const orgs = await this.parentOrganizationIds(user.id);
+    if (!orgs.has(organizationId) && orgs.size >= 1 && !(await this.parentLimitsLifted(user))) {
       throw new DomainError(
         'FREE_TIER_ORGANIZATION_LIMIT',
         'The Free tier allows 1 organization. AllCrew Pro is required to join another.',
@@ -940,9 +1167,194 @@ export class AllCrewService {
 
   private async assertParentChildCapacity(user: UserRecord): Promise<void> {
     const children = await this.store.listChildrenForParent(user.id);
-    if (children.length >= 1 && !(await this.parentHasPro(user))) {
+    if (children.length >= 1 && !(await this.parentLimitsLifted(user))) {
       throw new DomainError('FREE_TIER_CHILD_LIMIT', 'The Free tier allows 1 child. AllCrew Pro is required to link another.');
     }
+  }
+
+  private async parentLimitsLifted(user: UserRecord): Promise<boolean> {
+    if (await this.hasPaidPro(user)) return true;
+    if (await this.occupiesWaivedSeat(user)) return true;
+    if (user.role === 'parent' && (await this.parentHasPro(user))) return true;
+    return false;
+  }
+
+  private async hasPaidPro(user: UserRecord): Promise<boolean> {
+    const record = await this.store.findEntitlement(user.id);
+    return record?.source === 'revenuecat' && isEntitlementActive(record, this.deps.now());
+  }
+
+  private async parentOrganizationIds(userId: string): Promise<Set<string>> {
+    const memberships = await this.store.listMembershipsForUser(userId);
+    const ids = new Set(memberships.filter((membership) => membership.role === 'parent').map((membership) => membership.organizationId));
+    const links = await this.store.listChildLinksForUser(userId);
+    for (const link of links) {
+      const child = await this.store.findChildById(link.childId);
+      if (child) ids.add(child.organizationId);
+    }
+    return ids;
+  }
+
+  private async linkAdultToChild(user: UserRecord, child: ChildRecord): Promise<void> {
+    const existing = await this.store.findChildLink(child.id, user.id);
+    if (existing) {
+      await this.ensureRole(user.id, child.organizationId, 'parent');
+      return;
+    }
+    const links = await this.store.listChildLinksForChild(child.id);
+    if (links.length >= MAX_LINKED_ADULTS) {
+      throw new DomainError('CHILD_ADULT_LIMIT', 'A child can have 4 linked adults');
+    }
+    await this.assertParentOrgCapacity(user, child.organizationId);
+    await this.assertParentChildCapacity(user);
+    const now = this.deps.now();
+    await this.store.insertChildLink({ childId: child.id, userId: user.id, createdAt: now });
+    await this.store.markChildLinked(child.id, user.id);
+    await this.ensureRole(user.id, child.organizationId, 'parent');
+  }
+
+  private async ensureRole(userId: string, organizationId: string, role: MembershipRole): Promise<void> {
+    const existing = await this.store.findMembershipRole(organizationId, userId, role);
+    if (existing) return;
+    await this.store.insertMembership({ organizationId, userId, role, createdAt: this.deps.now() });
+  }
+
+  private async insertInvite(input: {
+    kind: 'family' | 'leader';
+    organizationId: string;
+    childId: string | null;
+    createdBy: string;
+  }): Promise<InviteView> {
+    const invite = {
+      id: this.deps.newId(),
+      code: await this.allocateInviteCode(),
+      kind: input.kind,
+      organizationId: input.organizationId,
+      childId: input.childId,
+      createdBy: input.createdBy,
+      redeemedBy: null,
+      redeemedAt: null,
+      createdAt: this.deps.now(),
+    };
+    await this.store.insertInvite(invite);
+    return toInviteView(invite);
+  }
+
+  private async requireInvite(rawCode: string) {
+    const code = rawCode.trim().toUpperCase();
+    const invite = await this.store.findInviteByCode(code);
+    if (!invite) throw new DomainError('INVITE_NOT_FOUND', 'The invite code is not valid');
+    return invite;
+  }
+
+  private async claimDevice(userId: string, deviceId: string): Promise<void> {
+    const sessions = await this.store.listAuthSessionsForUser(userId);
+    const active = sessions.filter((session) => session.deviceId && !session.revokedAt);
+    const same = active.find((session) => session.deviceId === deviceId);
+    const now = this.deps.now();
+    if (same) {
+      await this.store.revokeAuthSession(same.token, now);
+      return;
+    }
+    if (active.length >= MAX_ACTIVE_DEVICES) {
+      const oldest = [...active].sort(
+        (a, b) => a.refreshSeq - b.refreshSeq || a.lastRefreshedAt.localeCompare(b.lastRefreshedAt),
+      )[0];
+      if (oldest) await this.store.revokeAuthSession(oldest.token, now);
+    }
+  }
+
+  private async assertRosterCapacity(organizationId: string): Promise<void> {
+    const org = await this.store.findOrganizationById(organizationId);
+    if (!org) throw new DomainError('NOT_FOUND', 'Organization not found');
+    if (isSetupWindowOpen(org.createdAt, this.deps.now())) return;
+    if (await this.rosterIsUnlocked(organizationId)) return;
+    const children = await this.store.listChildrenForOrganization(organizationId);
+    if (children.length >= SANDBOX_CHILD_CAP) {
+      throw new DomainError('SANDBOX_CHILD_LIMIT', 'The free coach sandbox allows 5 children');
+    }
+  }
+
+  private async assertCanLead(user: UserRecord, organizationId: string): Promise<void> {
+    const leaders = await this.organizationLeaders(organizationId);
+    if (leaders.some((leader) => leader.userId === user.id)) return;
+    if (await this.hasPaidPro(user)) return;
+    const paying = await this.payingParentCount(organizationId);
+    if (leaders.length < openLeaderSeats(paying)) return;
+    if (await this.rosterIsUnlocked(organizationId)) {
+      throw new DomainError('NO_OPEN_COACH_SEAT', 'The organization has no open coach seat');
+    }
+    throw new DomainError('SANDBOX_COACH_LIMIT', 'The free coach sandbox allows 2 coaches');
+  }
+
+  private async rosterIsUnlocked(organizationId: string): Promise<boolean> {
+    if ((await this.payingParentCount(organizationId)) >= 3) return true;
+    const leaders = await this.organizationLeaders(organizationId);
+    for (const leader of leaders) {
+      const user = await this.store.findUserById(leader.userId);
+      if (user && (await this.hasPaidPro(user))) return true;
+    }
+    return false;
+  }
+
+  private async organizationLeaders(organizationId: string) {
+    const memberships = await this.store.listMembershipsForOrganization(organizationId);
+    return memberships
+      .filter((membership) => membership.role === 'leader')
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.userId.localeCompare(b.userId));
+  }
+
+  private async payingParentCount(organizationId: string): Promise<number> {
+    const memberships = await this.store.listMembershipsForOrganization(organizationId);
+    const leaderIds = new Set(memberships.filter((membership) => membership.role === 'leader').map((membership) => membership.userId));
+    const parentIds = [
+      ...new Set(
+        memberships
+          .filter((membership) => membership.role === 'parent' && !leaderIds.has(membership.userId))
+          .map((membership) => membership.userId),
+      ),
+    ];
+    let count = 0;
+    for (const userId of parentIds) {
+      const user = await this.store.findUserById(userId);
+      if (user && (await this.hasPaidPro(user))) count += 1;
+    }
+    return count;
+  }
+
+  private async occupiesWaivedSeat(user: UserRecord, organizationId?: string): Promise<boolean> {
+    const memberships = await this.store.listMembershipsForUser(user.id);
+    const leaderOrgs = memberships.filter((membership) => membership.role === 'leader').map((membership) => membership.organizationId);
+    const orgs = organizationId ? leaderOrgs.filter((id) => id === organizationId) : leaderOrgs;
+    for (const orgId of orgs) {
+      const leaders = await this.organizationLeaders(orgId);
+      const index = leaders.findIndex((leader) => leader.userId === user.id);
+      if (index < 0) continue;
+      const seats = waivedCoachSeats(await this.payingParentCount(orgId));
+      if (index < seats) return true;
+    }
+    return false;
+  }
+
+  private async buildAccess(organizationId: string): Promise<OrganizationAccess> {
+    const org = await this.store.findOrganizationById(organizationId);
+    if (!org) throw new DomainError('NOT_FOUND', 'Organization not found');
+    const roster = await this.store.listChildrenForOrganization(organizationId);
+    const leaders = await this.organizationLeaders(organizationId);
+    const payingParentCount = await this.payingParentCount(organizationId);
+    return {
+      organizationId,
+      rosterCount: roster.length,
+      leaderCount: leaders.length,
+      payingParentCount,
+      waivedCoachSeats: waivedCoachSeats(payingParentCount),
+      waivedSeatPriceUsd: WAIVED_COACH_SEAT_PRICE_USD,
+      rosterUnlocked: await this.rosterIsUnlocked(organizationId),
+      setupWindowOpen: isSetupWindowOpen(org.createdAt, this.deps.now()),
+      setupWindowEndsOn: setupWindowEndsOn(org.createdAt),
+      sandboxChildCap: SANDBOX_CHILD_CAP,
+      sandboxLeaderCap: SANDBOX_LEADER_CAP,
+    };
   }
 
   private async requireCompanion(accessToken: string | null): Promise<{ user: UserRecord; grant: OauthGrantRecord }> {
@@ -961,14 +1373,10 @@ export class AllCrewService {
 
   private async assertChildVisible(user: UserRecord, childId: string): Promise<ChildRecord> {
     const child = await this.requireChild(childId);
-    if (user.role === 'parent') {
-      if (child.parentUserId !== user.id) throw new DomainError('OTHER_FAMILY', 'That belongs to another family');
-      return child;
-    }
-    const membership = await this.store.findMembership(child.organizationId, user.id);
-    if (!membership || membership.role !== 'leader') {
-      throw new DomainError('OTHER_FAMILY', 'That belongs to another family');
-    }
+    const link = await this.store.findChildLink(child.id, user.id);
+    if (link) return child;
+    const membership = await this.store.findMembershipRole(child.organizationId, user.id, 'leader');
+    if (!membership) throw new DomainError('OTHER_FAMILY', 'That belongs to another family');
     return child;
   }
 
@@ -999,14 +1407,24 @@ export class AllCrewService {
   }
 
   private async asUser<T>(user: UserRecord, action: (token: string) => Promise<T>): Promise<T> {
+    const now = this.deps.now();
     const token = this.deps.newToken();
-    await this.store.insertAuthSession({ token, userId: user.id, createdAt: this.deps.now() });
+    await this.store.insertAuthSession({
+      token,
+      userId: user.id,
+      createdAt: now,
+      deviceId: null,
+      lastRefreshedAt: now,
+      refreshSeq: 0,
+      revokedAt: null,
+    });
     return action(token);
   }
 
   private async requireUser(token: string): Promise<UserRecord> {
     const session = await this.store.findAuthSession(token);
     if (!session) throw new DomainError('AUTH_REQUIRED', 'Sign in is required');
+    if (session.revokedAt) throw new DomainError('SESSION_REVOKED', 'The session was revoked');
     const user = await this.store.findUserById(session.userId);
     if (!user) throw new DomainError('AUTH_REQUIRED', 'Sign in is required');
     return user;
@@ -1059,7 +1477,9 @@ export class AllCrewService {
         throw new DomainError('INVITE_CODE_GENERATOR', 'Invite code generator returned an invalid code');
       }
       const existing = await this.store.findOrganizationByInviteCode(code);
-      if (!existing) return code;
+      if (existing) continue;
+      const invite = await this.store.findInviteByCode(code);
+      if (!invite) return code;
     }
     throw new DomainError('INVITE_CODE_EXHAUSTED', 'Could not allocate an invite code');
   }
@@ -1142,6 +1562,12 @@ function requiredText(value: string, label: string): string {
 
 function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
+}
+
+function normalizeDeviceId(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
 }
 
 function byStartThenName<T extends { startsAt: string; name: string }>(left: T, right: T): number {

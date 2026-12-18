@@ -553,9 +553,12 @@ async function bookCompanion(
 }
 
 function childByName(world: AllCrewWorld, childName: string): ChildState {
-  const matches = [...world.children.values()].filter((child) => child.name === childName);
-  if (matches.length !== 1) throw new Error(`Expected one child named ${childName}, found ${matches.length}`);
-  const match = matches[0];
+  const matches = new Map<string, ChildState>();
+  for (const child of world.children.values()) {
+    if (child.name === childName) matches.set(child.id, child);
+  }
+  if (matches.size !== 1) throw new Error(`Expected one child named ${childName}, found ${matches.size}`);
+  const match = [...matches.values()][0];
   if (!match) throw new Error(`No child named ${childName}`);
   return match;
 }

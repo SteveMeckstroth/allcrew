@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SymbolView } from 'expo-symbols';
-import { CopyLine } from '@/src/components/CopyLine';
 import { InfoCard, Screen } from '@/src/components/Screen';
 import { Badge, Banner, Button, ChoiceGroup, Disclosure, Field, Meta } from '@/src/components/ui';
 import { explain } from '@/src/api/errors';
@@ -14,6 +13,7 @@ import {
   EVENT_OPTIONS,
   SUBGROUP_OPTIONS,
   labelFor,
+  leadsOrganization,
   type StoredChecklist,
 } from '@/src/model/directory';
 import { formatWhen, linesOf, todayInput, validateRange } from '@/src/model/format';
@@ -28,7 +28,9 @@ export default function EventsScreen() {
   const [busy, setBusy] = useState(false);
 
   if (!user) return null;
-  const coach = user.role === 'coach';
+  const leaderOrgs = crew.myOrgs.filter(leadsOrganization);
+  const leads = leaderOrgs.length > 0;
+  const linkedIds = new Set(crew.linkedChildren.map((child) => child.id));
 
   async function run(action: () => Promise<void>): Promise<boolean> {
     setError(null);
@@ -51,7 +53,7 @@ export default function EventsScreen() {
 
   return (
     <Screen
-      lead="Major events, routines, patrols, and sub-groups. Parents mark gear, costume, uniform, and packing lists off for their own child."
+      lead="Major events, routines, patrols, and sub-groups. Linked adults check items off for their child. Coaches see the same completion."
       refreshing={crew.refreshing}
       onRefresh={() => void crew.refresh()}
     >
@@ -107,9 +109,9 @@ export default function EventsScreen() {
         crew.mySubgroups.map((subgroup) => (
           <View key={subgroup.id} style={styles.card}>
             <Text style={styles.cardTitle}>{subgroup.name}</Text>
-            {subgroup.kindKnown ? <Badge symbol={symbols.group} label={labelFor(SUBGROUP_OPTIONS, subgroup.kind)} /> : <Badge symbol={symbols.group} label="Sub-group" />}
+            <Badge symbol={symbols.group} label={labelFor(SUBGROUP_OPTIONS, subgroup.kind)} />
             {subgroup.participants.length === 0 ? (
-              <Text style={styles.body}>No saved roster on this phone yet.</Text>
+              <Text style={styles.body}>No children are assigned yet.</Text>
             ) : (
               subgroup.participants.map((participant) => (
                 <Meta key={participant.childId} symbol={symbols.person} label={`${participant.childName} · ${participant.position}`} />
@@ -133,8 +135,8 @@ export default function EventsScreen() {
           <ChecklistCard
             key={checklist.id}
             checklist={checklist}
-            coach={coach}
-            children={crew.myChildren.filter((child) => child.organizationId === checklist.organizationId)}
+            children={crew.roster.filter((child) => child.organizationId === checklist.organizationId)}
+            linkedIds={linkedIds}
             progress={crew.progress}
             busy={busy}
             onToggle={(itemId, childId, completed) => run(() => crew.toggleChecklistItem(checklist.id, itemId, childId, completed))}
@@ -142,21 +144,17 @@ export default function EventsScreen() {
         ))
       )}
 
-      {!coach && crew.myChildren.length > 0 ? (
-        <OpenChecklist
-          busy={busy}
-          children={crew.myChildren.map((child) => ({ value: child.id, label: child.name }))}
-          onOpen={(checklistId, childId) => run(() => crew.openChecklist(checklistId, childId))}
-        />
-      ) : null}
-
-      {coach ? (
+      {leads ? (
         <CoachTools
           busy={busy}
-          orgs={crew.myOrgs.map((org) => ({ value: org.id, label: org.name }))}
-          subgroups={crew.mySubgroups.map((subgroup) => ({ value: subgroup.id, label: subgroup.name, organizationId: subgroup.organizationId }))}
-          events={scheduleRows.flatMap(({ org, schedule }) => schedule.events.map((event) => ({ value: event.id, label: `${event.name} · ${org.name}`, organizationId: org.id })))}
-          children={crew.myChildren.map((child) => ({ value: child.id, label: child.name }))}
+          orgs={leaderOrgs.map((org) => ({ value: org.id, label: org.name }))}
+          subgroups={crew.mySubgroups
+            .filter((subgroup) => leaderOrgs.some((org) => org.id === subgroup.organizationId))
+            .map((subgroup) => ({ value: subgroup.id, label: subgroup.name, organizationId: subgroup.organizationId }))}
+          events={scheduleRows
+            .filter(({ org }) => leadsOrganization(org))
+            .flatMap(({ org, schedule }) => schedule.events.map((event) => ({ value: event.id, label: `${event.name} · ${org.name}`, organizationId: org.id })))}
+          children={crew.roster.map((child) => ({ value: child.id, label: child.name, organizationId: child.organizationId }))}
           onEvent={(input) => run(() => crew.scheduleEvent(input))}
           onSubgroup={(input) => run(() => crew.createSubgroup(input))}
           onAssign={(input) => run(() => crew.assignChild(input))}
@@ -170,15 +168,15 @@ export default function EventsScreen() {
 
 function ChecklistCard({
   checklist,
-  coach,
   children,
+  linkedIds,
   progress,
   busy,
   onToggle,
 }: {
   checklist: StoredChecklist;
-  coach: boolean;
   children: { id: string; name: string }[];
+  linkedIds: Set<string>;
   progress: ReturnType<typeof useCrew>['progress'];
   busy: boolean;
   onToggle: (itemId: string, childId: string, completed: boolean) => void;
@@ -187,18 +185,29 @@ function ChecklistCard({
   const selected = childId || children[0]?.id || '';
   const childProgress = selected ? progress[checklist.id]?.[selected] : undefined;
   const items = childProgress?.items ?? checklist.items.map((item) => ({ id: item.id, label: item.label, completed: false }));
+  const canEdit = selected ? linkedIds.has(selected) : false;
   return (
     <View style={styles.card}>
-      <Text style={styles.cardTitle}>{checklist.detailsKnown ? checklist.title : 'Checklist'}</Text>
-      {checklist.detailsKnown ? (
-        <>
-          <Badge symbol={symbols.list} label={labelFor(CHECKLIST_OPTIONS, checklist.category)} />
-          <Text style={styles.body}>
-            {checklist.ownerType === 'event' ? 'Event' : 'Sub-group'}: {checklist.ownerName}
-          </Text>
-        </>
+      <Text style={styles.cardTitle}>{checklist.title}</Text>
+      <Badge symbol={symbols.list} label={labelFor(CHECKLIST_OPTIONS, checklist.category)} />
+      <Text style={styles.body}>
+        {checklist.ownerType === 'event' ? 'Event' : 'Sub-group'}: {checklist.ownerName}
+      </Text>
+      {children.length === 0 ? (
+        <Text style={styles.body}>No roster children for this checklist yet.</Text>
       ) : (
-        <Text style={styles.body}>Opened with a checklist id. Item names come from the API.</Text>
+        children.map((child) => {
+          const childState = progress[checklist.id]?.[child.id];
+          const complete = !!childState && childState.total > 0 && childState.completed === childState.total;
+          const count = childState ? `${childState.completed} of ${childState.total}` : '0 items';
+          return (
+            <Meta
+              key={child.id}
+              symbol={complete ? symbols.check : symbols.circle}
+              label={`${child.name}: ${complete ? 'Complete' : 'In progress'} · ${count}`}
+            />
+          );
+        })
       )}
       {children.length > 1 ? (
         <ChoiceGroup
@@ -207,18 +216,10 @@ function ChecklistCard({
           onChange={setChildId}
           options={children.map((child) => ({ value: child.id, label: child.name }))}
         />
-      ) : children[0] ? (
-        <Meta symbol={symbols.person} label={children[0].name} />
-      ) : (
-        <Text style={styles.body}>No child is linked on this phone yet.</Text>
-      )}
-      {childProgress ? (
-        <Text style={styles.body}>
-          {childProgress.childName} has completed {childProgress.completed} of {childProgress.total} items.
-        </Text>
       ) : null}
+      {selected && !canEdit ? <Text style={styles.body}>Leaders can see this child's list. A linked adult checks the items.</Text> : null}
       {items.map((item) =>
-        coach || !selected ? (
+        !canEdit ? (
           <View key={item.id} style={styles.checkRow}>
             <SymbolView name={item.completed ? symbols.boxChecked : symbols.box} tintColor={tokens.color.text} size={24} />
             <Text style={styles.body}>{item.label}</Text>
@@ -240,38 +241,7 @@ function ChecklistCard({
           </Pressable>
         ),
       )}
-      {checklist.detailsKnown ? <CopyLine label="Checklist id" value={checklist.id} /> : null}
     </View>
-  );
-}
-
-function OpenChecklist({
-  busy,
-  children,
-  onOpen,
-}: {
-  busy: boolean;
-  children: { value: string; label: string }[];
-  onOpen: (checklistId: string, childId: string) => Promise<boolean>;
-}) {
-  const [checklistId, setChecklistId] = useState('');
-  const [childId, setChildId] = useState(children[0]?.value ?? '');
-  const selected = childId || children[0]?.value || '';
-  return (
-    <Disclosure symbol={symbols.list} title="Open a checklist by id">
-      <Text style={styles.body}>Use this when the coach created the list on another phone. The checklist id is on the coach's list.</Text>
-      <Field label="Checklist id" value={checklistId} onChangeText={setChecklistId} placeholder="Checklist id" autoCapitalize="none" />
-      {children.length > 1 ? <ChoiceGroup label="Child" value={selected} onChange={setChildId} options={children} /> : null}
-      <Button
-        label="Open checklist"
-        symbol={symbols.list}
-        busy={busy}
-        onPress={() => {
-          if (!checklistId.trim() || !selected) return;
-          void onOpen(checklistId.trim(), selected);
-        }}
-      />
-    </Disclosure>
   );
 }
 
@@ -291,7 +261,7 @@ function CoachTools({
   orgs: { value: string; label: string }[];
   subgroups: { value: string; label: string; organizationId: string }[];
   events: { value: string; label: string; organizationId: string }[];
-  children: { value: string; label: string }[];
+  children: { value: string; label: string; organizationId: string }[];
   onEvent: (input: { organizationId: string; name: string; kind: EventKind; date: string; start: string; end: string; location: string }) => Promise<boolean>;
   onSubgroup: (input: { organizationId: string; name: string; kind: SubgroupKind }) => Promise<boolean>;
   onAssign: (input: { subgroupId: string; childId: string; position: string }) => Promise<boolean>;
@@ -415,28 +385,29 @@ function AssignForm({
   onSubmit,
 }: {
   busy: boolean;
-  subgroups: { value: string; label: string }[];
-  children: { value: string; label: string }[];
+  subgroups: { value: string; label: string; organizationId: string }[];
+  children: { value: string; label: string; organizationId: string }[];
   onSubmit: (input: { subgroupId: string; childId: string; position: string }) => Promise<boolean>;
 }) {
   const [subgroupId, setSubgroupId] = useState(subgroups[0]?.value ?? '');
-  const [childId, setChildId] = useState(children[0]?.value ?? '');
+  const [childId, setChildId] = useState('');
   const [position, setPosition] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
-  const selectedGroup = subgroupId || subgroups[0]?.value || '';
+  const selectedGroup = subgroups.find((subgroup) => subgroup.value === (subgroupId || subgroups[0]?.value));
+  const roster = children.filter((child) => child.organizationId === selectedGroup?.organizationId);
+  const selectedChild = roster.find((child) => child.value === childId)?.value ?? roster[0]?.value ?? '';
   return (
     <Disclosure symbol={symbols.person} title="Assign a child">
       {subgroups.length === 0 ? (
         <Text style={styles.body}>Create a sub-group before assigning a child.</Text>
       ) : (
         <>
-          <ChoiceGroup label="Sub-group" value={selectedGroup} onChange={setSubgroupId} options={subgroups} />
-          {children.length > 0 ? (
-            <ChoiceGroup label="Child on this phone" value={childId} onChange={setChildId} options={children} />
+          <ChoiceGroup label="Sub-group" value={selectedGroup?.value ?? ''} onChange={setSubgroupId} options={subgroups} />
+          {roster.length > 0 ? (
+            <ChoiceGroup label="Roster child" value={selectedChild} onChange={setChildId} options={roster} />
           ) : (
-            <Text style={styles.body}>No child is saved on this phone. Paste the child id from the parent's Family tab.</Text>
+            <Text style={styles.body}>Add the child on the Family roster before assigning them.</Text>
           )}
-          <Field label="Child id" value={childId} onChangeText={setChildId} placeholder="Child id" autoCapitalize="none" />
           <Field label="Position" value={position} onChangeText={setPosition} placeholder="Center" autoCapitalize="words" />
           {localError ? <Banner symbol={symbols.warning} title="Check the assignment" body={localError} /> : null}
           <Button
@@ -444,12 +415,12 @@ function AssignForm({
             symbol={symbols.add}
             busy={busy}
             onPress={() => {
-              if (!selectedGroup || !childId.trim() || !position.trim()) {
-                setLocalError('Choose a sub-group, a child id, and a position.');
+              if (!selectedGroup || !selectedChild || !position.trim()) {
+                setLocalError('Choose a sub-group, a roster child, and a position.');
                 return;
               }
               setLocalError(null);
-              void onSubmit({ subgroupId: selectedGroup, childId: childId.trim(), position: position.trim() }).then((ok) => {
+              void onSubmit({ subgroupId: selectedGroup.value, childId: selectedChild, position: position.trim() }).then((ok) => {
                 if (ok) setPosition('');
               });
             }}

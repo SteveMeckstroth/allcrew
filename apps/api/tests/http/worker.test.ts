@@ -66,6 +66,34 @@ async function call(
   };
 }
 
+async function rosterChild(
+  env: Env,
+  token: string,
+  organizationId: string,
+  name: string,
+  birthDate: string,
+): Promise<Record<string, unknown>> {
+  const created = await call(env, 'POST', `/v1/organizations/${organizationId}/roster`, { name, birthDate }, token);
+  assert.equal(created.status, 201, JSON.stringify(created.json));
+  return asRecord(asRecord(created.json).child);
+}
+
+async function redeemFamily(env: Env, coachToken: string, parentToken: string, organizationId: string, childId: string): Promise<string> {
+  const invite = await call(
+    env,
+    'POST',
+    `/v1/organizations/${organizationId}/children/${childId}/family-invites`,
+    {},
+    coachToken,
+  );
+  assert.equal(invite.status, 201, JSON.stringify(invite.json));
+  const code = String(asRecord(asRecord(invite.json).invite).code);
+  assert.match(code, INVITE_CODE_PATTERN);
+  const redeemed = await call(env, 'POST', '/v1/invites/redeem', { code }, parentToken);
+  assert.equal(redeemed.status, 200, JSON.stringify(redeemed.json));
+  return code;
+}
+
 async function account(env: Env, name: string, email: string, role: 'coach' | 'parent'): Promise<{ id: string; token: string }> {
   const password = 'correct-horse';
   const created = await call(env, 'POST', '/v1/signup', { name, email, password, role });
@@ -150,7 +178,7 @@ test('signup and login persist the account through the D1 binding', async () => 
   }
 });
 
-test('organizations use a 6-character invite code and parents can join', async () => {
+test('organizations use a 6-character invite code and parents redeem a family code', async () => {
   const db = openDatabase();
   try {
     const env = { DB: db };
@@ -166,14 +194,19 @@ test('organizations use a 6-character invite code and parents can join', async (
     assert.equal(created.status, 201);
     const organization = asRecord(asRecord(created.json).organization);
     assert.match(String(organization.inviteCode), INVITE_CODE_PATTERN);
-    const joined = await call(env, 'POST', '/v1/organizations/join', { inviteCode: organization.inviteCode }, parent.token);
-    assert.equal(joined.status, 200);
-    assert.equal(asRecord(asRecord(joined.json).organization).id, organization.id);
-    assertError(
-      await call(env, 'POST', '/v1/organizations/join', { inviteCode: 'ZZZZZZ' }, parent.token),
-      404,
-      'INVITE_NOT_FOUND',
-    );
+    const organizationId = String(organization.id);
+    const child = await rosterChild(env, coach.token, organizationId, 'Sam', '2016-04-02');
+    const code = await redeemFamily(env, coach.token, parent.token, organizationId, String(child.id));
+    assertError(await call(env, 'POST', '/v1/invites/redeem', { code }, parent.token), 409, 'INVITE_REDEEMED');
+    assertError(await call(env, 'POST', '/v1/organizations/join', { inviteCode: 'ZZZZZZ' }, parent.token), 404, 'INVITE_NOT_FOUND');
+    const mine = await call(env, 'GET', '/v1/organizations', undefined, parent.token);
+    assert.equal(mine.status, 200);
+    const organizations = asRecord(mine.json).organizations as { name: string; roles: string[] }[];
+    assert.equal(organizations.some((item) => item.name === 'Riverside Soccer' && item.roles.includes('parent')), true);
+    const linked = await call(env, 'GET', '/v1/children', undefined, parent.token);
+    assert.equal((asRecord(linked.json).children as { name: string }[]).some((item) => item.name === 'Sam'), true);
+    const roster = await call(env, 'GET', `/v1/organizations/${organizationId}/roster`, undefined, coach.token);
+    assert.equal((asRecord(roster.json).children as { name: string }[]).some((item) => item.name === 'Sam'), true);
   } finally {
     db.close();
   }
@@ -194,16 +227,9 @@ test('children, events, sub-groups, practices, and checklists are stored in D1',
     );
     const organization = asRecord(asRecord(created.json).organization);
     const organizationId = String(organization.id);
-    await call(env, 'POST', '/v1/organizations/join', { inviteCode: organization.inviteCode }, parent.token);
-    const child = await call(
-      env,
-      'POST',
-      '/v1/children',
-      { organizationId, name: 'Sam', birthDate: '2016-04-02' },
-      parent.token,
-    );
-    assert.equal(child.status, 201);
-    const childId = String(asRecord(asRecord(child.json).child).id);
+    const child = await rosterChild(env, coach.token, organizationId, 'Sam', '2016-04-02');
+    const childId = String(child.id);
+    await redeemFamily(env, coach.token, parent.token, organizationId, childId);
 
     const event = await call(
       env,
@@ -311,34 +337,11 @@ test('private sessions enforce coach, room, and child conflicts and warn on driv
       (await call(env, 'POST', `/v1/organizations/${organizationId}/leaders`, { userId: otherCoach.id }, coach.token)).status,
       201,
     );
-    await call(env, 'POST', '/v1/organizations/join', { inviteCode: organization.inviteCode }, parent.token);
-    const sam = asRecord(
-      asRecord(
-        (
-          await call(
-            env,
-            'POST',
-            '/v1/children',
-            { organizationId, name: 'Sam', birthDate: '2016-04-02' },
-            parent.token,
-          )
-        ).json,
-      ).child,
-    );
+    const sam = await rosterChild(env, coach.token, organizationId, 'Sam', '2016-04-02');
+    await redeemFamily(env, coach.token, parent.token, organizationId, String(sam.id));
     assert.equal((await call(env, 'POST', '/v1/entitlements/trial', undefined, parent.token)).status, 200);
-    const riley = asRecord(
-      asRecord(
-        (
-          await call(
-            env,
-            'POST',
-            '/v1/children',
-            { organizationId, name: 'Riley', birthDate: '2018-01-15' },
-            parent.token,
-          )
-        ).json,
-      ).child,
-    );
+    const riley = await rosterChild(env, coach.token, organizationId, 'Riley', '2018-01-15');
+    await redeemFamily(env, coach.token, parent.token, organizationId, String(riley.id));
 
     const lab = await call(
       env,
@@ -443,14 +446,9 @@ test('the family timeline stays behind Pro until a RevenueCat purchase', async (
       coach.token,
     );
     const organization = asRecord(asRecord(created.json).organization);
-    await call(env, 'POST', '/v1/organizations/join', { inviteCode: organization.inviteCode }, parent.token);
-    await call(
-      env,
-      'POST',
-      '/v1/children',
-      { organizationId: organization.id, name: 'Sam', birthDate: '2016-04-02' },
-      parent.token,
-    );
+    const organizationId = String(organization.id);
+    const child = await rosterChild(env, coach.token, organizationId, 'Sam', '2016-04-02');
+    await redeemFamily(env, coach.token, parent.token, organizationId, String(child.id));
     await call(
       env,
       'POST',
@@ -539,6 +537,40 @@ test('RevenueCat webhook checks REVENUECAT_WEBHOOK_AUTH only when it is configur
     });
     assert.equal(ignored.status, 200);
     assert.deepEqual(ignored.json, { ok: true, applied: false });
+  } finally {
+    db.close();
+  }
+});
+
+test('a third device revokes the least recently refreshed session', async () => {
+  const db = openDatabase();
+  try {
+    const env = { DB: db };
+    await call(env, 'POST', '/v1/signup', {
+      name: 'Avery Coach',
+      email: 'avery@example.com',
+      password: 'correct-horse',
+      role: 'coach',
+    });
+    const credentials = { email: 'avery@example.com', password: 'correct-horse' };
+    const first = await call(env, 'POST', '/v1/login', { ...credentials, deviceId: 'phone-1' });
+    const second = await call(env, 'POST', '/v1/login', { ...credentials, deviceId: 'phone-2' });
+    const refreshed = await call(env, 'POST', '/v1/login', { ...credentials, deviceId: 'phone-1' });
+    const third = await call(env, 'POST', '/v1/login', { ...credentials, deviceId: 'tablet' });
+    assert.equal(first.status, 200);
+    assert.equal(third.status, 200);
+    const devices = await call(env, 'GET', '/v1/devices', undefined, String(asRecord(third.json).token));
+    const ids = (asRecord(devices.json).devices as { deviceId: string }[]).map((device) => device.deviceId);
+    assert.deepEqual(ids.sort(), ['phone-1', 'tablet']);
+    assertError(
+      await call(env, 'GET', '/v1/organizations', undefined, String(asRecord(second.json).token)),
+      401,
+      'SESSION_REVOKED',
+    );
+    assert.equal(
+      (await call(env, 'GET', '/v1/organizations', undefined, String(asRecord(refreshed.json).token))).status,
+      200,
+    );
   } finally {
     db.close();
   }
