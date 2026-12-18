@@ -4,6 +4,9 @@ Feature: Major events and sub-group schedules
   They also run sub-groups such as routines, patrols, and other small groups.
   A sub-group has assigned participants, a position for each participant,
   and a practice schedule that stays independent of major events.
+  Participants are children on the organization's roster.
+  Leaders and members list their own events and sub-groups.
+  Those lists are how the apps find each record.
 
   Scenario Outline: A leader schedules a major event
     Given "Avery Coach" leads the "Dance/Cheer Studio" organization "Northstar Dance"
@@ -52,3 +55,25 @@ Feature: Major events and sub-group schedules
     And "Avery Coach" schedules a practice for "Build Team" on "2026-05-06" from "18:00" to "19:30" at "Lab"
     Then "Build Team" includes "Sam" as "Driver"
     And the group schedule for "Robotics Club" includes a practice for "Build Team" on "2026-05-06" from "18:00" to "19:30" at "Lab"
+
+  Scenario: A leader assigns a roster child before a parent joins
+    Given "Avery Coach" leads the "Dance/Cheer Studio" organization "Northstar Dance"
+    And "Avery Coach" adds the child "Sam" born on "2016-04-02" to the roster of "Northstar Dance"
+    When "Avery Coach" creates a "Routine" named "Junior Jazz" in "Northstar Dance"
+    And "Avery Coach" assigns "Sam" to "Junior Jazz" as "Center"
+    Then "Junior Jazz" includes "Sam" as "Center"
+
+  Scenario: Members list their own events and sub-groups
+    Given "Avery Coach" leads the "Dance/Cheer Studio" organization "Northstar Dance"
+    And "Jordan Parent" is a Free parent in "Northstar Dance" with child "Sam"
+    When "Avery Coach" schedules a "Performance" named "Spring Recital" for "Northstar Dance" on "2026-05-16" from "18:00" to "20:30" at "Main Hall"
+    And "Avery Coach" creates a "Routine" named "Junior Jazz" in "Northstar Dance"
+    And "Avery Coach" assigns "Sam" to "Junior Jazz" as "Center"
+    When "Avery Coach" lists events for "Northstar Dance"
+    Then their events for "Northstar Dance" include the "Performance" "Spring Recital"
+    When "Jordan Parent" lists events for "Northstar Dance"
+    Then their events for "Northstar Dance" include the "Performance" "Spring Recital"
+    When "Avery Coach" lists sub-groups for "Northstar Dance"
+    Then their sub-groups for "Northstar Dance" include "Junior Jazz"
+    When "Jordan Parent" lists sub-groups for "Northstar Dance"
+    Then their sub-groups for "Northstar Dance" include "Junior Jazz"

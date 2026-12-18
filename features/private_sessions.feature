@@ -1,5 +1,6 @@
 Feature: Conflict-free private sessions
   A coach posts an open 1-on-1 slot in a room or other space.
+  More than one coach or leader can post sessions in the same organization.
   A parent with AllCrew Pro books that slot for one child and names the driver.
   Posting a slot holds the coach and the room for that time.
   AllCrew refuses a second private session that would double-book the coach,
